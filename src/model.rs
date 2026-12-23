@@ -1,0 +1,567 @@
+//! QuickCard コアデータモデル定義。
+
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+pub const SCHEMA_VERSION: u32 = 1;
+pub const UNCATEGORIZED_ID: &str = "uncategorized";
+pub const UNCATEGORIZED_NAME: &str = "未分類";
+
+pub const PREFECTURES: [&str; 47] = [
+    "北海道",
+    "青森県",
+    "岩手県",
+    "宮城県",
+    "秋田県",
+    "山形県",
+    "福島県",
+    "茨城県",
+    "栃木県",
+    "群馬県",
+    "埼玉県",
+    "千葉県",
+    "東京都",
+    "神奈川県",
+    "新潟県",
+    "富山県",
+    "石川県",
+    "福井県",
+    "山梨県",
+    "長野県",
+    "岐阜県",
+    "静岡県",
+    "愛知県",
+    "三重県",
+    "滋賀県",
+    "京都府",
+    "大阪府",
+    "兵庫県",
+    "奈良県",
+    "和歌山県",
+    "鳥取県",
+    "島根県",
+    "岡山県",
+    "広島県",
+    "山口県",
+    "徳島県",
+    "香川県",
+    "愛媛県",
+    "高知県",
+    "福岡県",
+    "佐賀県",
+    "長崎県",
+    "熊本県",
+    "大分県",
+    "宮崎県",
+    "鹿児島県",
+    "沖縄県",
+];
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Category {
+    pub id: String,
+    pub name: String,
+    pub order: i32,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Contact {
+    pub id: String,
+    pub category_id: String,
+    pub last_name: String,
+    #[serde(default)]
+    pub first_name: String,
+    #[serde(default)]
+    pub last_name_kana: String,
+    #[serde(default)]
+    pub first_name_kana: String,
+    #[serde(default)]
+    pub email: String,
+    #[serde(default)]
+    pub phone: String,
+    #[serde(default)]
+    pub postal_code: String,
+    #[serde(default)]
+    pub prefecture: String,
+    #[serde(default)]
+    pub city: String,
+    #[serde(default)]
+    pub street: String,
+    #[serde(default)]
+    pub building: String,
+    #[serde(default)]
+    pub created_at: String,
+    #[serde(default)]
+    pub updated_at: String,
+}
+
+impl Contact {
+    /// 表示名（姓・名両方ありなら半角スペース 1 つで結合、姓のみなら姓）。
+    pub fn display_name(&self) -> String {
+        join_two(&self.last_name, &self.first_name)
+    }
+
+    /// 表示フリガナ（セイ・メイ両方ありなら半角スペース 1 つで結合）。
+    pub fn display_kana(&self) -> String {
+        join_two(&self.last_name_kana, &self.first_name_kana)
+    }
+
+    /// 番地と建物名を半角スペース 1 つで結合する（vCard ADR 要素 3 用）。
+    pub fn street_and_building(&self) -> String {
+        join_two(&self.street, &self.building)
+    }
+
+    /// 住所表示文字列（都道府県＋市区町村＋番地、建物名がある場合は半角スペース結合）。
+    pub fn display_address(&self) -> String {
+        let mut base = String::with_capacity(
+            self.prefecture.len() + self.city.len() + self.street.len() + self.building.len() + 1,
+        );
+        base.push_str(self.prefecture.trim());
+        base.push_str(self.city.trim());
+        base.push_str(self.street.trim());
+        let bld = self.building.trim();
+        if !bld.is_empty() {
+            if !base.is_empty() {
+                base.push(' ');
+            }
+            base.push_str(bld);
+        }
+        base
+    }
+
+    /// 郵便番号または住所 4 項目のいずれかが入力されているか。
+    pub fn has_any_address(&self) -> bool {
+        !self.postal_code.trim().is_empty()
+            || !self.prefecture.trim().is_empty()
+            || !self.city.trim().is_empty()
+            || !self.street.trim().is_empty()
+            || !self.building.trim().is_empty()
+    }
+}
+
+fn join_two(a: &str, b: &str) -> String {
+    let a = a.trim();
+    let b = b.trim();
+    match (a.is_empty(), b.is_empty()) {
+        (true, true) => String::new(),
+        (false, true) => a.to_string(),
+        (true, false) => b.to_string(),
+        (false, false) => format!("{a} {b}"),
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AddressBook {
+    pub schema_version: u32,
+    pub categories: Vec<Category>,
+    pub contacts: Vec<Contact>,
+}
+
+impl AddressBook {
+    pub fn new_default() -> Self {
+        Self {
+            schema_version: SCHEMA_VERSION,
+            categories: vec![Category {
+                id: UNCATEGORIZED_ID.to_string(),
+                name: UNCATEGORIZED_NAME.to_string(),
+                order: 0,
+            }],
+            contacts: Vec::new(),
+        }
+    }
+
+    pub fn category_name(&self, category_id: &str) -> &str {
+        self.categories
+            .iter()
+            .find(|c| c.id == category_id)
+            .map(|c| c.name.as_str())
+            .unwrap_or(UNCATEGORIZED_NAME)
+    }
+
+    /// 予約カテゴリー `uncategorized` を先頭（order=0）へ補完・固定し、
+    /// 空/重複 ID および孤立連絡先を安全に修復する。
+    pub fn normalize_integrity(&mut self) {
+        if let Some(pos) = self
+            .categories
+            .iter()
+            .position(|c| c.id == UNCATEGORIZED_ID)
+        {
+            let mut uncat = self.categories.remove(pos);
+            uncat.name = UNCATEGORIZED_NAME.to_string();
+            uncat.order = 0;
+            self.categories.sort_by_key(|c| c.order);
+            self.categories.insert(0, uncat);
+        } else {
+            self.categories.sort_by_key(|c| c.order);
+            self.categories.insert(
+                0,
+                Category {
+                    id: UNCATEGORIZED_ID.to_string(),
+                    name: UNCATEGORIZED_NAME.to_string(),
+                    order: 0,
+                },
+            );
+        }
+
+        let mut seen_cat_ids = std::collections::HashSet::with_capacity(self.categories.len());
+        for (idx, cat) in self.categories.iter_mut().enumerate() {
+            if idx == 0 {
+                cat.id = UNCATEGORIZED_ID.to_string();
+                cat.name = UNCATEGORIZED_NAME.to_string();
+                cat.order = 0;
+                seen_cat_ids.insert(cat.id.clone());
+                continue;
+            }
+            if cat.id.trim().is_empty() || seen_cat_ids.contains(&cat.id) {
+                let mut fresh = new_uuid_v4();
+                while seen_cat_ids.contains(&fresh) {
+                    fresh = new_uuid_v4();
+                }
+                cat.id = fresh;
+            }
+            if cat.name.trim().is_empty() {
+                cat.name = format!("カテゴリー {idx}");
+            }
+            cat.order = idx as i32;
+            seen_cat_ids.insert(cat.id.clone());
+        }
+
+        let valid_ids: std::collections::HashSet<String> =
+            self.categories.iter().map(|c| c.id.clone()).collect();
+        let mut seen_contact_ids = std::collections::HashSet::with_capacity(self.contacts.len());
+        for contact in &mut self.contacts {
+            if contact.id.trim().is_empty() || seen_contact_ids.contains(&contact.id) {
+                let mut fresh = new_uuid_v4();
+                while seen_contact_ids.contains(&fresh) {
+                    fresh = new_uuid_v4();
+                }
+                contact.id = fresh;
+            }
+            seen_contact_ids.insert(contact.id.clone());
+            if !valid_ids.contains(contact.category_id.as_str()) {
+                contact.category_id = UNCATEGORIZED_ID.to_string();
+            }
+        }
+        self.schema_version = SCHEMA_VERSION;
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SortKey {
+    #[default]
+    Kana,
+    Name,
+    CreatedAt,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SortOrder {
+    #[default]
+    Asc,
+    Desc,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MailingListFormat {
+    #[default]
+    NameCommaEmail,
+    NameAngleEmail,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum QrEccLevel {
+    #[default]
+    M,
+    L,
+}
+
+/// 欠損値（未入力項目）による絞り込み条件。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum MissingFieldFilter {
+    #[default]
+    None,
+    /// 都道府県・市区町村・番地のいずれかが未入力
+    AnyAddressCore,
+    PostalCode,
+    Prefecture,
+    City,
+    Street,
+    Building,
+    Email,
+    Phone,
+    /// セイ・メイのどちらか一方でも未入力
+    Kana,
+    FirstName,
+}
+
+impl MissingFieldFilter {
+    /// 連絡先がこの欠損値フィルタ条件に一致するか判定する。
+    pub fn matches(self, c: &Contact) -> bool {
+        match self {
+            Self::None => true,
+            Self::AnyAddressCore => {
+                c.prefecture.trim().is_empty()
+                    || c.city.trim().is_empty()
+                    || c.street.trim().is_empty()
+            }
+            Self::PostalCode => c.postal_code.trim().is_empty(),
+            Self::Prefecture => c.prefecture.trim().is_empty(),
+            Self::City => c.city.trim().is_empty(),
+            Self::Street => c.street.trim().is_empty(),
+            Self::Building => c.building.trim().is_empty(),
+            Self::Email => c.email.trim().is_empty(),
+            Self::Phone => c.phone.trim().is_empty(),
+            Self::Kana => c.last_name_kana.trim().is_empty() || c.first_name_kana.trim().is_empty(),
+            Self::FirstName => c.first_name.trim().is_empty(),
+        }
+    }
+
+    /// 画面表示・ステータスバー通知用の日本語ラベルを返す。
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::None => "すべて（フィルタなし）",
+            Self::AnyAddressCore => "住所いずれか未入力",
+            Self::PostalCode => "郵便番号が未入力",
+            Self::Prefecture => "都道府県が未入力",
+            Self::City => "市区町村が未入力",
+            Self::Street => "番地が未入力",
+            Self::Building => "建物名が未入力",
+            Self::Email => "メールアドレスが未入力",
+            Self::Phone => "電話番号が未入力",
+            Self::Kana => "フリガナが未入力",
+            Self::FirstName => "名が未入力",
+        }
+    }
+}
+
+pub fn new_uuid_v4() -> String {
+    Uuid::new_v4().to_string()
+}
+
+/// タイムゾーンオフセット（分・東が正）から ISO 8601 文字列を生成する。
+pub fn format_iso8601(
+    year: u16,
+    month: u16,
+    day: u16,
+    hour: u16,
+    minute: u16,
+    second: u16,
+    offset_minutes: i32,
+) -> String {
+    let sign = if offset_minutes >= 0 { '+' } else { '-' };
+    let abs = offset_minutes.abs();
+    let off_h = abs / 60;
+    let off_m = abs % 60;
+    format!(
+        "{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}{sign}{off_h:02}:{off_m:02}"
+    )
+}
+
+/// OS のローカル時刻とローカルタイムゾーンオフセット付き ISO 8601 文字列を取得する。
+#[cfg(windows)]
+pub fn now_iso8601_local() -> String {
+    use windows_sys::Win32::Foundation::SYSTEMTIME;
+    use windows_sys::Win32::System::SystemInformation::GetLocalTime;
+    use windows_sys::Win32::System::Time::{GetTimeZoneInformation, TIME_ZONE_INFORMATION};
+    const TIME_ZONE_ID_DAYLIGHT: u32 = 2;
+
+    unsafe {
+        let mut st: SYSTEMTIME = core::mem::zeroed();
+        GetLocalTime(&raw mut st);
+        let mut tzi: TIME_ZONE_INFORMATION = core::mem::zeroed();
+        let tz_id = GetTimeZoneInformation(&raw mut tzi);
+        // Windows の Bias は UTC = local + Bias（分）なので、ISO 8601 のオフセットは符号反転
+        let bias = if tz_id == TIME_ZONE_ID_DAYLIGHT {
+            tzi.Bias + tzi.DaylightBias
+        } else {
+            tzi.Bias + tzi.StandardBias
+        };
+        let offset_minutes = -bias;
+        format_iso8601(
+            st.wYear,
+            st.wMonth,
+            st.wDay,
+            st.wHour,
+            st.wMinute,
+            st.wSecond,
+            offset_minutes,
+        )
+    }
+}
+
+#[cfg(not(windows))]
+pub fn now_iso8601_local() -> String {
+    format_iso8601(1970, 1, 1, 0, 0, 0, 0)
+}
+
+/// 既定ファイル名用のローカル日付（YYYYMMDD）を取得する。
+#[cfg(windows)]
+pub fn today_yyyymmdd_local() -> String {
+    use windows_sys::Win32::Foundation::SYSTEMTIME;
+    use windows_sys::Win32::System::SystemInformation::GetLocalTime;
+
+    unsafe {
+        let mut st: SYSTEMTIME = core::mem::zeroed();
+        GetLocalTime(&raw mut st);
+        format!("{:04}{:02}{:02}", st.wYear, st.wMonth, st.wDay)
+    }
+}
+
+#[cfg(not(windows))]
+pub fn today_yyyymmdd_local() -> String {
+    "19700101".to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_contact_display_helpers() {
+        let mut c = Contact {
+            last_name: "山田".into(),
+            first_name: "太郎".into(),
+            last_name_kana: "ヤマダ".into(),
+            first_name_kana: "タロウ".into(),
+            prefecture: "山口県".into(),
+            city: "下関市".into(),
+            street: "○○町1-2-3".into(),
+            building: "△△マンション101".into(),
+            ..Default::default()
+        };
+        assert_eq!(c.display_name(), "山田 太郎");
+        assert_eq!(c.display_kana(), "ヤマダ タロウ");
+        assert_eq!(c.street_and_building(), "○○町1-2-3 △△マンション101");
+        assert_eq!(c.display_address(), "山口県下関市○○町1-2-3 △△マンション101");
+        assert!(c.has_any_address());
+
+        c.first_name.clear();
+        c.building.clear();
+        assert_eq!(c.display_name(), "山田");
+        assert_eq!(c.display_address(), "山口県下関市○○町1-2-3");
+    }
+
+    #[test]
+    fn test_format_iso8601_offsets() {
+        assert_eq!(
+            format_iso8601(2026, 12, 22, 14, 30, 5, 540),
+            "2026-12-22T14:30:05+09:00"
+        );
+        assert_eq!(
+            format_iso8601(2026, 1, 2, 3, 4, 5, -300),
+            "2026-01-02T03:04:05-05:00"
+        );
+        assert_eq!(
+            format_iso8601(2026, 6, 1, 0, 0, 0, 0),
+            "2026-06-01T00:00:00+00:00"
+        );
+    }
+
+    #[test]
+    fn test_normalize_integrity_restores_uncategorized_and_orphans() {
+        let mut book = AddressBook {
+            schema_version: 1,
+            categories: vec![
+                Category {
+                    id: "work".into(),
+                    name: "仕事".into(),
+                    order: 10,
+                },
+                Category {
+                    id: "personal".into(),
+                    name: "個人".into(),
+                    order: 2,
+                },
+            ],
+            contacts: vec![
+                Contact {
+                    id: "1".into(),
+                    category_id: "missing".into(),
+                    last_name: "佐藤".into(),
+                    ..Default::default()
+                },
+                Contact {
+                    id: "2".into(),
+                    category_id: "work".into(),
+                    last_name: "鈴木".into(),
+                    ..Default::default()
+                },
+            ],
+        };
+        book.normalize_integrity();
+        assert_eq!(book.categories[0].id, UNCATEGORIZED_ID);
+        assert_eq!(book.categories[0].order, 0);
+        assert_eq!(book.categories[1].id, "personal");
+        assert_eq!(book.categories[1].order, 1);
+        assert_eq!(book.categories[2].id, "work");
+        assert_eq!(book.categories[2].order, 2);
+        assert_eq!(book.contacts[0].category_id, UNCATEGORIZED_ID);
+        assert_eq!(book.contacts[1].category_id, "work");
+    }
+
+    #[test]
+    fn test_normalize_integrity_deduplicates_empty_and_duplicate_ids() {
+        let mut book = AddressBook {
+            schema_version: 1,
+            categories: vec![
+                Category {
+                    id: UNCATEGORIZED_ID.into(),
+                    name: "未分類".into(),
+                    order: 0,
+                },
+                Category {
+                    id: "".into(),
+                    name: "   ".into(),
+                    order: 1,
+                },
+                Category {
+                    id: "dup".into(),
+                    name: "仕事A".into(),
+                    order: 2,
+                },
+                Category {
+                    id: "dup".into(),
+                    name: "仕事B".into(),
+                    order: 3,
+                },
+            ],
+            contacts: vec![
+                Contact {
+                    id: "".into(),
+                    category_id: "dup".into(),
+                    last_name: "A".into(),
+                    ..Default::default()
+                },
+                Contact {
+                    id: "same".into(),
+                    category_id: "dup".into(),
+                    last_name: "B".into(),
+                    ..Default::default()
+                },
+                Contact {
+                    id: "same".into(),
+                    category_id: "dup".into(),
+                    last_name: "C".into(),
+                    ..Default::default()
+                },
+            ],
+        };
+        book.normalize_integrity();
+        let cat_ids: std::collections::HashSet<&str> =
+            book.categories.iter().map(|c| c.id.as_str()).collect();
+        assert_eq!(cat_ids.len(), 4);
+        assert!(
+            book.categories
+                .iter()
+                .all(|c| !c.id.is_empty() && !c.name.trim().is_empty())
+        );
+
+        let contact_ids: std::collections::HashSet<&str> =
+            book.contacts.iter().map(|c| c.id.as_str()).collect();
+        assert_eq!(contact_ids.len(), 3);
+        assert!(book.contacts.iter().all(|c| !c.id.is_empty()));
+    }
+}

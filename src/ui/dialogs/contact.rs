@@ -1,0 +1,462 @@
+//! 登録・編集モーダルダイアログ（12 項目・重複なしアクセスキー・47 都道府県・強制ブロック検証）。
+
+use std::cell::Cell;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::ptr::null_mut;
+
+use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::SetFocus;
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    SendMessageW, SetWindowLongPtrW, WM_CLOSE, WM_COMMAND, WM_CREATE,
+};
+
+use quickcard::model::{Category, Contact, PREFECTURES, UNCATEGORIZED_ID};
+use quickcard::validation::{
+    RawContactInput, ValidatedContactInput, ValidationError, validate_contact_fields,
+};
+
+use super::super::ffi_ext::*;
+use super::super::helpers::{
+    create_combobox, create_label, create_push_button, create_single_line_edit, get_window_dpi,
+    get_window_text, scale_dpi, send_set_font, set_edit_cue_banner, set_window_text, show_error,
+    with_wide,
+};
+use super::super::theme::get_paint_theme;
+use super::modal::{
+    create_modal_window, default_modal_def_proc, get_modal_data, handle_modal_theme_message,
+    register_modal_class, run_modal_loop,
+};
+
+const CLASS_NAME: &str = "QuickCardContactDlg";
+const ID_SAVE: u16 = 1;
+const ID_CANCEL: u16 = 2;
+
+const IDC_CAT: usize = 301;
+const IDC_LAST: usize = 302;
+const IDC_FIRST: usize = 303;
+const IDC_KANA_LAST: usize = 304;
+const IDC_KANA_FIRST: usize = 305;
+const IDC_EMAIL: usize = 306;
+const IDC_PHONE: usize = 307;
+const IDC_POSTAL: usize = 308;
+const IDC_PREF: usize = 309;
+const IDC_CITY: usize = 310;
+const IDC_STREET: usize = 311;
+const IDC_BUILDING: usize = 312;
+
+struct FieldLayout {
+    margin: i32,
+    label_w: i32,
+    field_x: i32,
+    field_w: i32,
+    ctrl_h: i32,
+    row_h: i32,
+    font: windows_sys::Win32::Graphics::Gdi::HFONT,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn add_text_field(
+    parent: HWND,
+    lay: &FieldLayout,
+    y: &mut i32,
+    label_id: usize,
+    label_text: &str,
+    edit_id: usize,
+    initial: &str,
+    cue_banner: Option<&str>,
+) -> HWND {
+    let lbl = create_label(
+        parent,
+        label_text,
+        (lay.margin, *y, lay.label_w, lay.ctrl_h),
+        label_id,
+    );
+    send_set_font(lbl, lay.font);
+    let edit = create_single_line_edit(
+        parent,
+        (lay.field_x, *y, lay.field_w, lay.ctrl_h),
+        edit_id,
+        initial,
+    );
+    if let Some(hint) = cue_banner {
+        set_edit_cue_banner(edit, hint);
+    }
+    *y += lay.row_h;
+    edit
+}
+
+struct ContactDialogState {
+    categories: Vec<Category>,
+    initial: RawContactInput,
+    hwnd_cat: HWND,
+    hwnd_last: HWND,
+    hwnd_first: HWND,
+    hwnd_kana_last: HWND,
+    hwnd_kana_first: HWND,
+    hwnd_email: HWND,
+    hwnd_phone: HWND,
+    hwnd_postal: HWND,
+    hwnd_pref: HWND,
+    hwnd_city: HWND,
+    hwnd_street: HWND,
+    hwnd_building: HWND,
+    result: Option<ValidatedContactInput>,
+    done: Cell<bool>,
+}
+
+unsafe extern "system" fn contact_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    w_param: WPARAM,
+    l_param: LPARAM,
+) -> LRESULT {
+    let res = catch_unwind(AssertUnwindSafe(|| unsafe {
+        if let Some(handled) = handle_modal_theme_message(hwnd, msg, w_param, l_param, &[]) {
+            return handled;
+        }
+        match msg {
+            WM_CREATE => {
+                let cs = &*(l_param
+                    as *const windows_sys::Win32::UI::WindowsAndMessaging::CREATESTRUCTW);
+                SetWindowLongPtrW(hwnd, GWLP_USERDATA, cs.lpCreateParams as isize);
+                let Some(st_ptr) = get_modal_data::<ContactDialogState>(hwnd) else {
+                    return -1;
+                };
+                let st = &mut *st_ptr;
+                let dpi = get_window_dpi(hwnd);
+                let font = get_paint_theme().font;
+
+                let lay = FieldLayout {
+                    margin: scale_dpi(16, dpi),
+                    label_w: scale_dpi(148, dpi),
+                    field_x: scale_dpi(16, dpi) + scale_dpi(148, dpi) + scale_dpi(8, dpi),
+                    field_w: scale_dpi(310, dpi),
+                    ctrl_h: scale_dpi(24, dpi),
+                    row_h: scale_dpi(30, dpi),
+                    font,
+                };
+                let mut y = lay.margin;
+
+                // 1. カテゴリー（CBS_DROPDOWNLIST）
+                let l_cat = create_label(
+                    hwnd,
+                    "カテゴリー(&C):",
+                    (lay.margin, y, lay.label_w, lay.ctrl_h),
+                    201,
+                );
+                send_set_font(l_cat, font);
+                st.hwnd_cat = create_combobox(
+                    hwnd,
+                    (lay.field_x, y, lay.field_w, scale_dpi(200, dpi)),
+                    IDC_CAT,
+                    false,
+                );
+                let mut sel_idx = 0usize;
+                for (i, cat) in st.categories.iter().enumerate() {
+                    with_wide(&cat.name, |p| {
+                        SendMessageW(st.hwnd_cat, CB_ADDSTRING, 0, p as LPARAM);
+                    });
+                    if cat.id == st.initial.category_id {
+                        sel_idx = i;
+                    }
+                }
+                SendMessageW(st.hwnd_cat, CB_SETCURSEL, sel_idx, 0);
+                y += lay.row_h;
+
+                // 2〜8. 名前・フリガナ・連絡先・郵便番号
+                st.hwnd_last = add_text_field(
+                    hwnd,
+                    &lay,
+                    &mut y,
+                    202,
+                    "姓(&L) [必須]:",
+                    IDC_LAST,
+                    &st.initial.last_name,
+                    None,
+                );
+                st.hwnd_first = add_text_field(
+                    hwnd,
+                    &lay,
+                    &mut y,
+                    203,
+                    "名(&F):",
+                    IDC_FIRST,
+                    &st.initial.first_name,
+                    None,
+                );
+                st.hwnd_kana_last = add_text_field(
+                    hwnd,
+                    &lay,
+                    &mut y,
+                    204,
+                    "セイ(&K):",
+                    IDC_KANA_LAST,
+                    &st.initial.last_name_kana,
+                    Some("例: ヤマダ"),
+                );
+                st.hwnd_kana_first = add_text_field(
+                    hwnd,
+                    &lay,
+                    &mut y,
+                    205,
+                    "メイ(&M):",
+                    IDC_KANA_FIRST,
+                    &st.initial.first_name_kana,
+                    Some("例: タロウ"),
+                );
+                st.hwnd_email = add_text_field(
+                    hwnd,
+                    &lay,
+                    &mut y,
+                    206,
+                    "メールアドレス(&E):",
+                    IDC_EMAIL,
+                    &st.initial.email,
+                    Some("例: example@example.com"),
+                );
+                st.hwnd_phone = add_text_field(
+                    hwnd,
+                    &lay,
+                    &mut y,
+                    207,
+                    "電話番号(&T):",
+                    IDC_PHONE,
+                    &st.initial.phone,
+                    Some("例: 090-1234-5678"),
+                );
+                st.hwnd_postal = add_text_field(
+                    hwnd,
+                    &lay,
+                    &mut y,
+                    208,
+                    "郵便番号(&Z):",
+                    IDC_POSTAL,
+                    &st.initial.postal_code,
+                    Some("例: 123-4567"),
+                );
+
+                // 9. 都道府県（CBS_DROPDOWN・47候補＋手入力可）
+                let l_pref = create_label(
+                    hwnd,
+                    "都道府県(&P):",
+                    (lay.margin, y, lay.label_w, lay.ctrl_h),
+                    209,
+                );
+                send_set_font(l_pref, font);
+                st.hwnd_pref = create_combobox(
+                    hwnd,
+                    (lay.field_x, y, lay.field_w, scale_dpi(240, dpi)),
+                    IDC_PREF,
+                    true,
+                );
+                with_wide("", |p| {
+                    SendMessageW(st.hwnd_pref, CB_ADDSTRING, 0, p as LPARAM);
+                });
+                for pref in PREFECTURES {
+                    with_wide(pref, |p| {
+                        SendMessageW(st.hwnd_pref, CB_ADDSTRING, 0, p as LPARAM);
+                    });
+                }
+                set_window_text(st.hwnd_pref, &st.initial.prefecture);
+                y += lay.row_h;
+
+                // 10〜12. 市区町村・番地・建物名
+                st.hwnd_city = add_text_field(
+                    hwnd,
+                    &lay,
+                    &mut y,
+                    210,
+                    "市区町村(&I):",
+                    IDC_CITY,
+                    &st.initial.city,
+                    None,
+                );
+                st.hwnd_street = add_text_field(
+                    hwnd,
+                    &lay,
+                    &mut y,
+                    211,
+                    "番地(&R):",
+                    IDC_STREET,
+                    &st.initial.street,
+                    None,
+                );
+                st.hwnd_building = add_text_field(
+                    hwnd,
+                    &lay,
+                    &mut y,
+                    212,
+                    "建物名(&B):",
+                    IDC_BUILDING,
+                    &st.initial.building,
+                    None,
+                );
+                y += scale_dpi(10, dpi);
+
+                // ボタン
+                let btn_w = scale_dpi(108, dpi);
+                let btn_h = scale_dpi(30, dpi);
+                let right_edge = lay.field_x + lay.field_w;
+                let cancel_x = right_edge - btn_w;
+                let save_x = cancel_x - scale_dpi(10, dpi) - btn_w;
+
+                let _btn_save = create_push_button(
+                    hwnd,
+                    "保存(&S)",
+                    (save_x, y, btn_w, btn_h),
+                    ID_SAVE as usize,
+                    true,
+                );
+                let _btn_cancel = create_push_button(
+                    hwnd,
+                    "キャンセル",
+                    (cancel_x, y, btn_w, btn_h),
+                    ID_CANCEL as usize,
+                    false,
+                );
+
+                SetFocus(st.hwnd_last);
+                0
+            }
+            DM_GETDEFID => ((DC_HASDEFID as usize) << 16 | (ID_SAVE as usize)) as LRESULT,
+            WM_COMMAND => {
+                let id = loword(w_param);
+                let Some(st_ptr) = get_modal_data::<ContactDialogState>(hwnd) else {
+                    return 0;
+                };
+                if id == ID_SAVE {
+                    let st = &mut *st_ptr;
+                    let cat_idx = SendMessageW(st.hwnd_cat, CB_GETCURSEL, 0, 0);
+                    let category_id = if cat_idx >= 0 && (cat_idx as usize) < st.categories.len() {
+                        st.categories[cat_idx as usize].id.clone()
+                    } else {
+                        UNCATEGORIZED_ID.to_string()
+                    };
+                    let raw = RawContactInput {
+                        category_id,
+                        last_name: get_window_text(st.hwnd_last),
+                        first_name: get_window_text(st.hwnd_first),
+                        last_name_kana: get_window_text(st.hwnd_kana_last),
+                        first_name_kana: get_window_text(st.hwnd_kana_first),
+                        email: get_window_text(st.hwnd_email),
+                        phone: get_window_text(st.hwnd_phone),
+                        postal_code: get_window_text(st.hwnd_postal),
+                        prefecture: get_window_text(st.hwnd_pref),
+                        city: get_window_text(st.hwnd_city),
+                        street: get_window_text(st.hwnd_street),
+                        building: get_window_text(st.hwnd_building),
+                    };
+                    match validate_contact_fields(&raw) {
+                        Ok(valid) => {
+                            st.result = Some(valid);
+                            st.done.set(true);
+                        }
+                        Err(err) => {
+                            show_error(hwnd, "入力エラー", &err.to_string());
+                            match err {
+                                ValidationError::EmptyLastName => {
+                                    SetFocus(st.hwnd_last);
+                                    SendMessageW(st.hwnd_last, EM_SETSEL, 0, -1);
+                                }
+                                ValidationError::InvalidEmail => {
+                                    SetFocus(st.hwnd_email);
+                                    SendMessageW(st.hwnd_email, EM_SETSEL, 0, -1);
+                                }
+                            }
+                        }
+                    }
+                } else if id == ID_CANCEL {
+                    (*st_ptr).done.set(true);
+                }
+                0
+            }
+            WM_CLOSE => {
+                if let Some(st_ptr) = get_modal_data::<ContactDialogState>(hwnd) {
+                    (*st_ptr).done.set(true);
+                }
+                0
+            }
+            _ => default_modal_def_proc(hwnd, msg, w_param, l_param),
+        }
+    }));
+    res.unwrap_or(0)
+}
+
+/// 登録・編集ダイアログを表示する。保存時は検証済み入力値を返す。
+pub(crate) fn show_contact_dialog(
+    parent: HWND,
+    categories: &[Category],
+    initial_category_id: &str,
+    existing: Option<&Contact>,
+) -> Option<ValidatedContactInput> {
+    register_modal_class(CLASS_NAME, contact_wnd_proc);
+    let is_edit = existing.is_some();
+    let initial = match existing {
+        Some(c) => RawContactInput {
+            category_id: c.category_id.clone(),
+            last_name: c.last_name.clone(),
+            first_name: c.first_name.clone(),
+            last_name_kana: c.last_name_kana.clone(),
+            first_name_kana: c.first_name_kana.clone(),
+            email: c.email.clone(),
+            phone: c.phone.clone(),
+            postal_code: c.postal_code.clone(),
+            prefecture: c.prefecture.clone(),
+            city: c.city.clone(),
+            street: c.street.clone(),
+            building: c.building.clone(),
+        },
+        None => RawContactInput {
+            category_id: if initial_category_id == "all" || initial_category_id.is_empty() {
+                UNCATEGORIZED_ID.to_string()
+            } else {
+                initial_category_id.to_string()
+            },
+            ..Default::default()
+        },
+    };
+    let mut state = ContactDialogState {
+        categories: categories.to_vec(),
+        initial,
+        hwnd_cat: null_mut(),
+        hwnd_last: null_mut(),
+        hwnd_first: null_mut(),
+        hwnd_kana_last: null_mut(),
+        hwnd_kana_first: null_mut(),
+        hwnd_email: null_mut(),
+        hwnd_phone: null_mut(),
+        hwnd_postal: null_mut(),
+        hwnd_pref: null_mut(),
+        hwnd_city: null_mut(),
+        hwnd_street: null_mut(),
+        hwnd_building: null_mut(),
+        result: None,
+        done: Cell::new(false),
+    };
+    let title = if is_edit {
+        "連絡先の編集"
+    } else {
+        "連絡先の新規登録"
+    };
+    let dlg = create_modal_window(
+        CLASS_NAME,
+        title,
+        parent,
+        (498, 434),
+        false,
+        (&raw mut state).cast(),
+    );
+    if dlg.is_null() {
+        return None;
+    }
+    run_modal_loop(
+        dlg,
+        parent,
+        || state.done.get(),
+        Some(ID_SAVE),
+        Some(ID_CANCEL),
+        Some(ID_SAVE),
+        &[],
+    );
+    state.result
+}

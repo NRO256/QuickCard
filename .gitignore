@@ -1,0 +1,16 @@
+/target
+*.ini
+.env
+.env.*
+config.json
+contacts.json
+*.exe
+*.pdb
+*.log
+*.tmp
+*.bak
+*.zip
+Thumbs.db
+.DS_Store
+/docs/
+x_post.txt
