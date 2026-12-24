@@ -11,7 +11,9 @@ use windows_sys::Win32::System::DataExchange::{
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock};
-use windows_sys::Win32::UI::Controls::Dialogs::{GetSaveFileNameW, OPENFILENAMEW};
+use windows_sys::Win32::UI::Controls::Dialogs::{
+    GetOpenFileNameW, GetSaveFileNameW, OPENFILENAMEW,
+};
 use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     BS_DEFPUSHBUTTON, CBS_AUTOHSCROLL, CBS_DROPDOWN, CBS_DROPDOWNLIST, CreateWindowExW,
@@ -21,8 +23,9 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 use super::ffi_ext::{
-    CF_UNICODETEXT, EM_SETCUEBANNER, EM_SETLIMITTEXT, GMEM_MOVEABLE, OFN_NOCHANGEDIR,
-    OFN_OVERWRITEPROMPT, OFN_PATHMUSTEXIST, SS_CENTERIMAGE, SS_LEFT, SS_NOPREFIX, WS_EX_CLIENTEDGE,
+    CF_UNICODETEXT, EM_SETCUEBANNER, EM_SETLIMITTEXT, GMEM_MOVEABLE, OFN_FILEMUSTEXIST,
+    OFN_NOCHANGEDIR, OFN_OVERWRITEPROMPT, OFN_PATHMUSTEXIST, SS_CENTERIMAGE, SS_LEFT, SS_NOPREFIX,
+    WS_EX_CLIENTEDGE,
 };
 use super::theme::{apply_standard_control_theme, get_paint_theme};
 
@@ -270,6 +273,50 @@ pub(crate) fn save_file_dialog(
     ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
 
     let ok = unsafe { GetSaveFileNameW(&raw mut ofn) };
+    if ok == 0 {
+        return None;
+    }
+    let nul_pos = file_buf
+        .iter()
+        .position(|&c| c == 0)
+        .unwrap_or(file_buf.len());
+    let path_str = String::from_utf16_lossy(&file_buf[..nul_pos]);
+    let p = Path::new(&path_str);
+    if p.as_os_str().is_empty() {
+        None
+    } else {
+        Some(p.to_path_buf())
+    }
+}
+
+/// ファイルを開くダイアログを表示する（`OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR` 付き）。
+pub(crate) fn open_file_dialog(
+    owner: HWND,
+    title: &str,
+    filter_pairs: &[(&str, &str)],
+) -> Option<PathBuf> {
+    let mut filter_w = Vec::new();
+    for (desc, pat) in filter_pairs {
+        filter_w.extend(desc.encode_utf16());
+        filter_w.push(0);
+        filter_w.extend(pat.encode_utf16());
+        filter_w.push(0);
+    }
+    filter_w.push(0);
+
+    let mut file_buf = vec![0u16; 1024];
+    let title_w = to_wide(title);
+
+    let mut ofn: OPENFILENAMEW = unsafe { core::mem::zeroed() };
+    ofn.lStructSize = core::mem::size_of::<OPENFILENAMEW>() as u32;
+    ofn.hwndOwner = owner;
+    ofn.lpstrFilter = filter_w.as_ptr();
+    ofn.lpstrFile = file_buf.as_mut_ptr();
+    ofn.nMaxFile = file_buf.len() as u32;
+    ofn.lpstrTitle = title_w.as_ptr();
+    ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+
+    let ok = unsafe { GetOpenFileNameW(&raw mut ofn) };
     if ok == 0 {
         return None;
     }

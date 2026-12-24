@@ -11,6 +11,7 @@ use std::ptr::null_mut;
 
 use quickcard::config::{CONFIG_FILE_NAME, load_config};
 use quickcard::filter::ALL_CATEGORIES_ID;
+use quickcard::history::UndoHistory;
 use quickcard::model::MissingFieldFilter;
 use quickcard::storage::{
     CONTACTS_BAK_NAME, CONTACTS_FILE_NAME, check_dir_writable, load_contacts,
@@ -92,6 +93,7 @@ fn main() {
         } else {
             "準備完了".to_string()
         },
+        history: UndoHistory::default(),
         modal_open: false,
     };
 

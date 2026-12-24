@@ -400,6 +400,7 @@ mod tests {
             checked_ids: HashSet::from(["c1".to_string(), "c2".to_string()]),
             status_parts: Default::default(),
             status_message: "完了".into(),
+            history: quickcard::history::UndoHistory::default(),
             modal_open: false,
         }
     }

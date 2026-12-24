@@ -5,11 +5,12 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::ptr::null_mut;
 
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::SetFocus;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    SendMessageW, SetWindowLongPtrW, WM_CLOSE, WM_COMMAND, WM_CREATE,
+    GetWindowTextLengthW, SendMessageW, SetWindowLongPtrW, WM_CLOSE, WM_COMMAND, WM_CREATE,
 };
 
+use quickcard::history::UndoHistory;
 use quickcard::model::{Category, Contact, PREFECTURES, UNCATEGORIZED_ID};
 use quickcard::validation::{
     RawContactInput, ValidatedContactInput, ValidationError, validate_contact_fields,
@@ -22,14 +23,17 @@ use super::super::helpers::{
     with_wide,
 };
 use super::super::theme::get_paint_theme;
+use super::super::uia;
 use super::modal::{
     create_modal_window, default_modal_def_proc, get_modal_data, handle_modal_theme_message,
-    register_modal_class, run_modal_loop,
+    register_modal_class, run_modal_loop_with_undo,
 };
 
 const CLASS_NAME: &str = "QuickCardContactDlg";
 const ID_SAVE: u16 = 1;
 const ID_CANCEL: u16 = 2;
+const ID_UNDO: u16 = 101;
+const ID_REDO: u16 = 102;
 
 const IDC_CAT: usize = 301;
 const IDC_LAST: usize = 302;
@@ -100,8 +104,80 @@ struct ContactDialogState {
     hwnd_city: HWND,
     hwnd_street: HWND,
     hwnd_building: HWND,
+    history: UndoHistory<RawContactInput>,
+    last_snapshot: RawContactInput,
+    suppress_history: bool,
     result: Option<ValidatedContactInput>,
     done: Cell<bool>,
+}
+
+unsafe fn capture_raw_input(st: &ContactDialogState) -> RawContactInput {
+    let cat_idx = unsafe { SendMessageW(st.hwnd_cat, CB_GETCURSEL, 0, 0) };
+    let category_id = if cat_idx >= 0 && (cat_idx as usize) < st.categories.len() {
+        st.categories[cat_idx as usize].id.clone()
+    } else {
+        UNCATEGORIZED_ID.to_string()
+    };
+    RawContactInput {
+        category_id,
+        last_name: get_window_text(st.hwnd_last),
+        first_name: get_window_text(st.hwnd_first),
+        last_name_kana: get_window_text(st.hwnd_kana_last),
+        first_name_kana: get_window_text(st.hwnd_kana_first),
+        email: get_window_text(st.hwnd_email),
+        phone: get_window_text(st.hwnd_phone),
+        postal_code: get_window_text(st.hwnd_postal),
+        prefecture: get_window_text(st.hwnd_pref),
+        city: get_window_text(st.hwnd_city),
+        street: get_window_text(st.hwnd_street),
+        building: get_window_text(st.hwnd_building),
+    }
+}
+
+unsafe fn apply_raw_input(st: &mut ContactDialogState, snap: &RawContactInput) {
+    st.suppress_history = true;
+    let cat_idx = st
+        .categories
+        .iter()
+        .position(|c| c.id == snap.category_id)
+        .unwrap_or(0);
+    unsafe {
+        SendMessageW(st.hwnd_cat, CB_SETCURSEL, cat_idx, 0);
+    }
+    set_window_text(st.hwnd_last, &snap.last_name);
+    set_window_text(st.hwnd_first, &snap.first_name);
+    set_window_text(st.hwnd_kana_last, &snap.last_name_kana);
+    set_window_text(st.hwnd_kana_first, &snap.first_name_kana);
+    set_window_text(st.hwnd_email, &snap.email);
+    set_window_text(st.hwnd_phone, &snap.phone);
+    set_window_text(st.hwnd_postal, &snap.postal_code);
+    set_window_text(st.hwnd_pref, &snap.prefecture);
+    set_window_text(st.hwnd_city, &snap.city);
+    set_window_text(st.hwnd_street, &snap.street);
+    set_window_text(st.hwnd_building, &snap.building);
+    st.last_snapshot = snap.clone();
+    st.suppress_history = false;
+
+    // フォーカス中の入力欄がある場合、キャレットをテキスト末尾へ配置して続けて入力しやすくする
+    let focus = unsafe { GetFocus() };
+    let edits = [
+        st.hwnd_last,
+        st.hwnd_first,
+        st.hwnd_kana_last,
+        st.hwnd_kana_first,
+        st.hwnd_email,
+        st.hwnd_phone,
+        st.hwnd_postal,
+        st.hwnd_city,
+        st.hwnd_street,
+        st.hwnd_building,
+    ];
+    if edits.contains(&focus) {
+        let len = unsafe { GetWindowTextLengthW(focus) }.max(0) as usize;
+        unsafe {
+            SendMessageW(focus, EM_SETSEL, len, len as LPARAM);
+        }
+    }
 }
 
 unsafe extern "system" fn contact_wnd_proc(
@@ -315,37 +391,56 @@ unsafe extern "system" fn contact_wnd_proc(
                     false,
                 );
 
+                st.last_snapshot = capture_raw_input(st);
+                st.suppress_history = false;
                 SetFocus(st.hwnd_last);
                 0
             }
             DM_GETDEFID => ((DC_HASDEFID as usize) << 16 | (ID_SAVE as usize)) as LRESULT,
             WM_COMMAND => {
                 let id = loword(w_param);
+                let code = hiword(w_param) as u32;
                 let Some(st_ptr) = get_modal_data::<ContactDialogState>(hwnd) else {
                     return 0;
                 };
+                if id == ID_UNDO {
+                    let st = &mut *st_ptr;
+                    let current = capture_raw_input(st);
+                    if let Some((_, prev)) = st.history.commit_undo(current) {
+                        apply_raw_input(st, &prev);
+                        uia::announce(hwnd, "入力を元に戻しました。");
+                    } else {
+                        uia::announce(hwnd, "元に戻す入力履歴がありません。");
+                    }
+                    return 0;
+                }
+                if id == ID_REDO {
+                    let st = &mut *st_ptr;
+                    let current = capture_raw_input(st);
+                    if let Some((_, next)) = st.history.commit_redo(current) {
+                        apply_raw_input(st, &next);
+                        uia::announce(hwnd, "入力をやり直しました。");
+                    } else {
+                        uia::announce(hwnd, "やり直す入力履歴がありません。");
+                    }
+                    return 0;
+                }
+                if (id as usize >= IDC_CAT && id as usize <= IDC_BUILDING)
+                    && (code == EN_CHANGE || code == CBN_SELCHANGE || code == CBN_EDITCHANGE)
+                {
+                    let st = &mut *st_ptr;
+                    if !st.suppress_history {
+                        let current = capture_raw_input(st);
+                        if current != st.last_snapshot {
+                            let prev = core::mem::replace(&mut st.last_snapshot, current);
+                            st.history.push("入力変更", prev);
+                        }
+                    }
+                    return 0;
+                }
                 if id == ID_SAVE {
                     let st = &mut *st_ptr;
-                    let cat_idx = SendMessageW(st.hwnd_cat, CB_GETCURSEL, 0, 0);
-                    let category_id = if cat_idx >= 0 && (cat_idx as usize) < st.categories.len() {
-                        st.categories[cat_idx as usize].id.clone()
-                    } else {
-                        UNCATEGORIZED_ID.to_string()
-                    };
-                    let raw = RawContactInput {
-                        category_id,
-                        last_name: get_window_text(st.hwnd_last),
-                        first_name: get_window_text(st.hwnd_first),
-                        last_name_kana: get_window_text(st.hwnd_kana_last),
-                        first_name_kana: get_window_text(st.hwnd_kana_first),
-                        email: get_window_text(st.hwnd_email),
-                        phone: get_window_text(st.hwnd_phone),
-                        postal_code: get_window_text(st.hwnd_postal),
-                        prefecture: get_window_text(st.hwnd_pref),
-                        city: get_window_text(st.hwnd_city),
-                        street: get_window_text(st.hwnd_street),
-                        building: get_window_text(st.hwnd_building),
-                    };
+                    let raw = capture_raw_input(st);
                     match validate_contact_fields(&raw) {
                         Ok(valid) => {
                             st.result = Some(valid);
@@ -417,6 +512,7 @@ pub(crate) fn show_contact_dialog(
     };
     let mut state = ContactDialogState {
         categories: categories.to_vec(),
+        last_snapshot: initial.clone(),
         initial,
         hwnd_cat: null_mut(),
         hwnd_last: null_mut(),
@@ -430,6 +526,8 @@ pub(crate) fn show_contact_dialog(
         hwnd_city: null_mut(),
         hwnd_street: null_mut(),
         hwnd_building: null_mut(),
+        history: UndoHistory::default(),
+        suppress_history: true,
         result: None,
         done: Cell::new(false),
     };
@@ -449,13 +547,15 @@ pub(crate) fn show_contact_dialog(
     if dlg.is_null() {
         return None;
     }
-    run_modal_loop(
+    run_modal_loop_with_undo(
         dlg,
         parent,
         || state.done.get(),
         Some(ID_SAVE),
         Some(ID_CANCEL),
         Some(ID_SAVE),
+        Some(ID_UNDO),
+        Some(ID_REDO),
         &[],
     );
     state.result

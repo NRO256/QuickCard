@@ -82,6 +82,7 @@ pub(crate) const CB_GETCURSEL: u32 = 0x0147;
 pub(crate) const CB_SETCURSEL: u32 = 0x014E;
 pub(crate) const CB_GETDROPPEDSTATE: u32 = 0x0157;
 pub(crate) const CBN_SELCHANGE: u32 = 1;
+pub(crate) const CBN_EDITCHANGE: u32 = 5;
 
 pub(crate) const LB_ADDSTRING: u32 = 0x0180;
 pub(crate) const LB_RESETCONTENT: u32 = 0x0184;
@@ -98,6 +99,7 @@ pub(crate) const CF_UNICODETEXT: u32 = 13;
 pub(crate) const OFN_OVERWRITEPROMPT: u32 = 0x0000_0002;
 pub(crate) const OFN_NOCHANGEDIR: u32 = 0x0000_0008;
 pub(crate) const OFN_PATHMUSTEXIST: u32 = 0x0000_0800;
+pub(crate) const OFN_FILEMUSTEXIST: u32 = 0x0000_1000;
 
 pub(crate) const SS_NOPREFIX: u32 = 0x0000_0080;
 pub(crate) const SS_LEFT: u32 = 0x0000_0000;

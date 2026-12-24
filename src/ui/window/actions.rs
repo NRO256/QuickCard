@@ -7,6 +7,7 @@ use windows_sys::Win32::UI::Shell::ShellExecuteW;
 use windows_sys::Win32::UI::WindowsAndMessaging::SendMessageW;
 
 use quickcard::config::save_config;
+use quickcard::direct_action::{build_google_maps_url, build_mailto_url};
 use quickcard::export::csv::{default_csv_filename, format_contacts_csv, write_csv_file};
 use quickcard::export::vcard::{
     VCardOptions, default_vcard_filename, format_contacts_vcard, write_vcard_file,
@@ -14,9 +15,10 @@ use quickcard::export::vcard::{
 use quickcard::filter::{
     ALL_CATEGORIES_ID, all_contacts_sorted, checked_contacts_sorted, count_hidden_checked,
 };
+use quickcard::import::vcard::{analyze_duplicates, parse_vcard_file};
 use quickcard::model::{
-    Contact, MissingFieldFilter, QrEccLevel, SortKey, SortOrder, new_uuid_v4, now_iso8601_local,
-    today_yyyymmdd_local,
+    Contact, MissingFieldFilter, QrEccLevel, SortKey, SortOrder, UNCATEGORIZED_ID, new_uuid_v4,
+    now_iso8601_local, today_yyyymmdd_local,
 };
 use quickcard::storage::save_contacts;
 
@@ -28,11 +30,12 @@ use crate::ui::dialogs::about::show_about_dialog;
 use crate::ui::dialogs::category::{show_bulk_move_dialog, show_category_manager_dialog};
 use crate::ui::dialogs::contact::show_contact_dialog;
 use crate::ui::dialogs::export_vcard::{VCardExportTarget, show_vcard_target_dialog};
+use crate::ui::dialogs::import_vcard::{VCardImportSummary, show_vcard_import_dialog};
 use crate::ui::dialogs::mailing_list::show_mailing_list_dialog;
 use crate::ui::dialogs::qr_dialog::show_qr_dialog;
 use crate::ui::ffi_ext::*;
 use crate::ui::helpers::{
-    confirm_yes_no_default_no, save_file_dialog, show_error, show_info, with_wide,
+    confirm_yes_no_default_no, open_file_dialog, save_file_dialog, show_error, show_info, with_wide,
 };
 use crate::ui::listview::RepopulatingGuard;
 use crate::ui::state::*;
@@ -43,9 +46,10 @@ fn notify_read_only_blocked() {
 }
 
 /// 変更後の候補 `AddressBook` を先に `contacts.json` へ原子的保存し、
-/// 成功した場合のみメモリ上の状態へ確定する（保存失敗時のメモリ不整合・サイレント消失を防止）。
+/// 成功した場合のみメモリ上の状態へ確定し、変更前状態を Undo 履歴へ積む。
 fn try_commit_book_change(
     hwnd: HWND,
+    history_label: &str,
     mutate: impl FnOnce(&mut quickcard::model::AddressBook),
 ) -> bool {
     let prep = with_state(|s| {
@@ -58,10 +62,12 @@ fn try_commit_book_change(
     let Some((path, mut candidate)) = prep else {
         return false;
     };
+    let before = candidate.clone();
     mutate(&mut candidate);
     match save_contacts(&path, &candidate) {
         Ok(()) => {
             let _ = with_state_mut(|s| {
+                s.history.push(history_label, before);
                 s.book = candidate;
             });
             true
@@ -75,6 +81,142 @@ fn try_commit_book_change(
             false
         }
     }
+}
+
+fn apply_history_transition(hwnd: HWND, is_undo: bool) {
+    let Some(_mg) = ModalGuard::try_enter() else {
+        return;
+    };
+    let prep = with_state(|s| {
+        if s.read_only {
+            return Err("読み取り専用モードのため編集できません。");
+        }
+        let peeked = if is_undo {
+            s.history.peek_undo()
+        } else {
+            s.history.peek_redo()
+        };
+        let Some((label, target_book)) = peeked else {
+            return Err(if is_undo {
+                "元に戻す操作がありません。"
+            } else {
+                "やり直す操作がありません。"
+            });
+        };
+        Ok((
+            s.contacts_path.clone(),
+            label.to_string(),
+            target_book.clone(),
+        ))
+    });
+    let Some(prep) = prep else {
+        return;
+    };
+    let (path, label, restored_book) = match prep {
+        Ok(v) => v,
+        Err(msg) => {
+            refresh_status_only(Some(msg), true);
+            return;
+        }
+    };
+
+    if let Err(e) = save_contacts(&path, &restored_book) {
+        show_error(
+            hwnd,
+            "保存エラー",
+            &format!("履歴の復元内容を保存できませんでした:\r\n{e}"),
+        );
+        return;
+    }
+
+    let msg = if is_undo {
+        format!("元に戻しました（{label}）。")
+    } else {
+        format!("やり直しました（{label}）。")
+    };
+    let category_reset = with_state_mut(|s| {
+        let current = s.book.clone();
+        let committed = if is_undo {
+            s.history.commit_undo(current)
+        } else {
+            s.history.commit_redo(current)
+        };
+        if let Some((_, next_book)) = committed {
+            s.book = next_book;
+        }
+        let valid_contact_ids: std::collections::HashSet<&str> =
+            s.book.contacts.iter().map(|c| c.id.as_str()).collect();
+        s.checked_ids
+            .retain(|id| valid_contact_ids.contains(id.as_str()));
+
+        let mut reset = false;
+        if s.current_category_id != ALL_CATEGORIES_ID
+            && !s
+                .book
+                .categories
+                .iter()
+                .any(|c| c.id == s.current_category_id)
+        {
+            s.current_category_id = ALL_CATEGORIES_ID.to_string();
+            s.config.view.last_category_id = ALL_CATEGORIES_ID.to_string();
+            reset = true;
+        }
+        s.status_message = msg.clone();
+        reset
+    })
+    .unwrap_or(false);
+
+    if category_reset {
+        persist_config_if_writable();
+    }
+    refresh_category_combo();
+    refresh_list_and_status(None, false);
+    uia::announce(hwnd, &msg);
+}
+
+pub(super) fn action_undo(hwnd: HWND) {
+    apply_history_transition(hwnd, true);
+}
+
+pub(super) fn action_redo(hwnd: HWND) {
+    apply_history_transition(hwnd, false);
+}
+
+pub(super) fn action_send_mail(hwnd: HWND) {
+    let Some(contact) = focused_contact_clone() else {
+        refresh_status_only(Some("メールを作成する連絡先を選択してください。"), true);
+        return;
+    };
+    let Some(url) = build_mailto_url(&contact) else {
+        refresh_status_only(
+            Some("選択中の連絡先に有効なメールアドレスが登録されていません。"),
+            true,
+        );
+        return;
+    };
+    action_open_url(hwnd, &url);
+    let msg = format!(
+        "「{}」宛のメール作成画面を開きました。",
+        contact.display_name()
+    );
+    refresh_status_only(Some(&msg), true);
+}
+
+pub(super) fn action_open_map(hwnd: HWND) {
+    let Some(contact) = focused_contact_clone() else {
+        refresh_status_only(Some("住所を開く連絡先を選択してください。"), true);
+        return;
+    };
+    let Some(url) = build_google_maps_url(&contact) else {
+        refresh_status_only(Some("選択中の連絡先に住所が登録されていません。"), true);
+        return;
+    };
+    action_open_url(hwnd, &url);
+    let msg = format!(
+        "「{}」の住所を Google マップで開きました。",
+        contact.display_name()
+    );
+    refresh_status_only(Some(&msg), true);
 }
 
 fn persist_config_if_writable() {
@@ -132,7 +274,7 @@ pub(super) fn action_new_contact(hwnd: HWND) {
             updated_at: now,
         };
         let name_for_msg = contact.display_name();
-        if try_commit_book_change(hwnd, |book| {
+        if try_commit_book_change(hwnd, "連絡先の登録", |book| {
             book.contacts.push(contact);
         }) {
             let hidden_by_cat = cur_cat != ALL_CATEGORIES_ID && cur_cat != target_cat;
@@ -173,7 +315,7 @@ pub(super) fn action_edit_contact(hwnd: HWND) {
         let target_cat = valid.category_id.clone();
         let now = now_iso8601_local();
         let mut display = String::new();
-        if try_commit_book_change(hwnd, |book| {
+        if try_commit_book_change(hwnd, "連絡先の編集", |book| {
             if let Some(c) = book.contacts.iter_mut().find(|c| c.id == target_id) {
                 c.category_id = valid.category_id;
                 c.last_name = valid.last_name;
@@ -244,7 +386,7 @@ pub(super) fn action_delete_contact(hwnd: HWND) {
         restore_list_focus();
         return;
     }
-    if try_commit_book_change(hwnd, |book| {
+    if try_commit_book_change(hwnd, "連絡先の削除", |book| {
         book.contacts.retain(|c| c.id != target.id);
     }) {
         let done_msg = format!("「{name}」を削除しました。");
@@ -305,7 +447,7 @@ pub(super) fn action_bulk_delete(hwnd: HWND) {
         restore_list_focus();
         return;
     }
-    if try_commit_book_change(hwnd, |book| {
+    if try_commit_book_change(hwnd, "一括削除", |book| {
         book.contacts.retain(|c| !ids_to_delete.contains(&c.id));
     }) {
         let done_msg = format!("{total} 件の連絡先を削除しました。");
@@ -338,7 +480,7 @@ pub(super) fn action_manage_categories(hwnd: HWND) {
         return;
     }
     if let Some(new_cats) = show_category_manager_dialog(hwnd, &cats, &contacts)
-        && try_commit_book_change(hwnd, |book| {
+        && try_commit_book_change(hwnd, "カテゴリー管理", |book| {
             book.categories = new_cats;
             book.normalize_integrity();
         })
@@ -408,7 +550,7 @@ pub(super) fn action_bulk_move_category(hwnd: HWND) {
     }
     if let Some(dest_id) = show_bulk_move_dialog(hwnd, &cats, total, hidden) {
         let now = now_iso8601_local();
-        if try_commit_book_change(hwnd, |book| {
+        if try_commit_book_change(hwnd, "カテゴリーの一括変更", |book| {
             for c in &mut book.contacts {
                 if ids_to_move.contains(&c.id) {
                     c.category_id = dest_id.clone();
@@ -476,6 +618,140 @@ pub(super) fn action_uncheck_all() {
     }
     let msg = format!("すべてのチェックを解除しました（{removed} 件）。");
     refresh_status_only(Some(&msg), true);
+}
+
+pub(super) fn action_import_vcard(hwnd: HWND) {
+    let Some(_mg) = ModalGuard::try_enter() else {
+        return;
+    };
+    let ro = with_state(|s| s.read_only).unwrap_or(true);
+    if ro {
+        notify_read_only_blocked();
+        return;
+    }
+
+    let Some(path) = open_file_dialog(
+        hwnd,
+        "vCard インポート",
+        &[
+            ("vCard ファイル (*.vcf)", "*.vcf"),
+            ("すべてのファイル (*.*)", "*.*"),
+        ],
+    ) else {
+        restore_list_focus();
+        return;
+    };
+
+    let report = match parse_vcard_file(&path) {
+        Ok(r) => r,
+        Err(e) => {
+            show_error(hwnd, "インポートエラー", &e.to_string());
+            restore_list_focus();
+            return;
+        }
+    };
+
+    if report.entries.is_empty() {
+        let msg = if report.total_cards == 0 {
+            "選択されたファイルから vCard データ（BEGIN:VCARD）が見つかりませんでした。".to_string()
+        } else {
+            format!(
+                "読み込み可能な連絡先がありませんでした（氏名・組織名が未入力のレコード {} 件をスキップ）。",
+                report.skipped_empty_name
+            )
+        };
+        show_info(hwnd, "vCard インポート", &msg);
+        restore_list_focus();
+        return;
+    }
+
+    let prep = with_state(|s| {
+        let dup = analyze_duplicates(&s.book.contacts, &report.entries);
+        (
+            s.book.categories.clone(),
+            s.current_category_id.clone(),
+            dup,
+        )
+    });
+    let Some((cats, cur_cat, dup)) = prep else {
+        restore_list_focus();
+        return;
+    };
+
+    let default_cat = if cur_cat == ALL_CATEGORIES_ID {
+        UNCATEGORIZED_ID
+    } else {
+        cur_cat.as_str()
+    };
+    let file_name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.display().to_string());
+    let summary = VCardImportSummary {
+        file_name,
+        valid_count: report.entries.len(),
+        duplicate_count: dup.duplicate_count,
+        skipped_empty_name: report.skipped_empty_name,
+        invalid_email_cleared: report.invalid_email_cleared,
+    };
+
+    let Some(choice) = show_vcard_import_dialog(hwnd, &summary, &cats, default_cat) else {
+        restore_list_focus();
+        return;
+    };
+
+    let now = now_iso8601_local();
+    let mut to_add: Vec<Contact> = Vec::new();
+    let mut skipped_dup = 0usize;
+    for (draft, is_dup) in report.entries.into_iter().zip(dup.is_duplicate) {
+        if choice.skip_duplicates && is_dup {
+            skipped_dup += 1;
+            continue;
+        }
+        to_add.push(draft.into_contact(&choice.category_id, &now));
+    }
+
+    if to_add.is_empty() {
+        let msg = format!(
+            "すべての連絡先（{skipped_dup} 件）が既存データと重複しているため、新規登録はありませんでした。"
+        );
+        refresh_status_only(Some(&msg), true);
+        restore_list_focus();
+        return;
+    }
+
+    let added_count = to_add.len();
+    let first_id = to_add.first().map(|c| c.id.clone());
+    let target_cat = choice.category_id.clone();
+
+    if try_commit_book_change(hwnd, "vCard インポート", |book| {
+        book.contacts.extend(to_add);
+    }) {
+        let hidden_by_cat = cur_cat != ALL_CATEGORIES_ID && cur_cat != target_cat;
+        let msg = format_import_result_message(added_count, skipped_dup, hidden_by_cat);
+        let _ = with_state_mut(|s| s.status_message = msg.clone());
+        refresh_list_and_status(first_id.as_deref(), false);
+        uia::announce(hwnd, &msg);
+    }
+    restore_list_focus();
+}
+
+fn format_import_result_message(
+    added_count: usize,
+    skipped_dup: usize,
+    hidden_by_cat: bool,
+) -> String {
+    let mut msg = if skipped_dup > 0 {
+        format!(
+            "vCard から {added_count} 件をインポートしました（重複スキップ {skipped_dup} 件）。"
+        )
+    } else {
+        format!("vCard から {added_count} 件をインポートしました。")
+    };
+    if hidden_by_cat {
+        msg.push_str("（現在表示中のカテゴリー外のため一覧には表示されません）");
+    }
+    msg
 }
 
 pub(super) fn action_export_vcard(hwnd: HWND) {
@@ -763,5 +1039,20 @@ mod tests {
             sort_order_label(SortKey::CreatedAt, SortOrder::Desc),
             "登録順降順"
         );
+    }
+
+    #[test]
+    fn test_format_import_result_message_variants() {
+        assert_eq!(
+            format_import_result_message(3, 0, false),
+            "vCard から 3 件をインポートしました。"
+        );
+        assert_eq!(
+            format_import_result_message(2, 1, false),
+            "vCard から 2 件をインポートしました（重複スキップ 1 件）。"
+        );
+        let hidden = format_import_result_message(1, 0, true);
+        assert!(hidden.contains("1 件をインポートしました"));
+        assert!(hidden.contains("現在表示中のカテゴリー外"));
     }
 }

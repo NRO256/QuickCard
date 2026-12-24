@@ -9,9 +9,11 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     SendMessageW, TrackPopupMenu, WM_CLOSE,
 };
 
+use quickcard::direct_action::{build_google_maps_url, build_mailto_url};
 use quickcard::model::{MissingFieldFilter, SortKey, SortOrder};
 
 use super::actions::*;
+use super::view::focused_contact_clone;
 use crate::ui::ffi_ext::*;
 use crate::ui::helpers::with_wide;
 use crate::ui::state::*;
@@ -22,6 +24,11 @@ pub(super) fn build_menu_bar() -> HMENU {
 
         let file_menu = CreatePopupMenu();
         append_str(file_menu, IDM_FILE_NEW, "新規登録(&N)...\tCtrl+N");
+        append_str(
+            file_menu,
+            IDM_FILE_IMPORT_VCARD,
+            "vCard インポート(&I)...\tCtrl+Shift+I",
+        );
         append_str(
             file_menu,
             IDM_FILE_EXPORT_VCARD,
@@ -42,6 +49,9 @@ pub(super) fn build_menu_bar() -> HMENU {
         append_popup(menu, file_menu, "ファイル(&F)");
 
         let edit_menu = CreatePopupMenu();
+        append_str(edit_menu, IDM_EDIT_UNDO, "元に戻す(&Z)\tCtrl+Z");
+        append_str(edit_menu, IDM_EDIT_REDO, "やり直し(&Y)\tCtrl+Y");
+        AppendMenuW(edit_menu, MF_SEPARATOR, 0, null());
         append_str(edit_menu, IDM_EDIT_EDIT, "編集(&E)...\tEnter / F2");
         append_str(edit_menu, IDM_EDIT_DELETE, "削除(&D)\tDelete");
         append_str(
@@ -77,6 +87,13 @@ pub(super) fn build_menu_bar() -> HMENU {
             view_menu,
             IDM_VIEW_SHOW_QR,
             "二次元コードを表示(&Q)...\tCtrl+Q",
+        );
+        AppendMenuW(view_menu, MF_SEPARATOR, 0, null());
+        append_str(view_menu, IDM_ACTION_SEND_MAIL, "メールを作成(&M)");
+        append_str(
+            view_menu,
+            IDM_ACTION_OPEN_MAP,
+            "Google マップで住所を開く(&P)",
         );
         append_popup(menu, view_menu, "表示(&V)");
 
@@ -155,6 +172,14 @@ fn set_menu_enabled(menu: HMENU, id: u16, enabled: bool) {
 }
 
 pub(super) fn sync_menu_states() {
+    let focused = focused_contact_clone();
+    let has_focused_mail = focused
+        .as_ref()
+        .is_some_and(|c| build_mailto_url(c).is_some());
+    let has_focused_map = focused
+        .as_ref()
+        .is_some_and(|c| build_google_maps_url(c).is_some());
+
     let snap = with_state(|s| {
         (
             s.read_only,
@@ -164,6 +189,8 @@ pub(super) fn sync_menu_states() {
             !s.book.contacts.is_empty(),
             !s.checked_ids.is_empty(),
             !s.visible_indices.is_empty(),
+            s.history.can_undo(),
+            s.history.can_redo(),
         )
     });
     let hmenu = with_ui(|u| u.hmenu).unwrap_or(null_mut());
@@ -175,6 +202,8 @@ pub(super) fn sync_menu_states() {
         has_any_contacts,
         has_checked,
         has_visible,
+        can_undo,
+        can_redo,
     )) = snap
     else {
         return;
@@ -184,12 +213,17 @@ pub(super) fn sync_menu_states() {
     }
 
     set_menu_enabled(hmenu, IDM_FILE_NEW, !read_only);
+    set_menu_enabled(hmenu, IDM_FILE_IMPORT_VCARD, !read_only);
+    set_menu_enabled(hmenu, IDM_EDIT_UNDO, !read_only && can_undo);
+    set_menu_enabled(hmenu, IDM_EDIT_REDO, !read_only && can_redo);
     set_menu_enabled(hmenu, IDM_EDIT_EDIT, !read_only && has_visible);
     set_menu_enabled(hmenu, IDM_EDIT_DELETE, !read_only && has_visible);
     set_menu_enabled(hmenu, IDM_EDIT_BULK_DELETE, !read_only && has_checked);
     set_menu_enabled(hmenu, IDM_CAT_MANAGE, !read_only);
     set_menu_enabled(hmenu, IDM_CAT_BULK_MOVE, !read_only && has_checked);
     set_menu_enabled(hmenu, IDM_VIEW_SHOW_QR, has_visible);
+    set_menu_enabled(hmenu, IDM_ACTION_SEND_MAIL, has_focused_mail);
+    set_menu_enabled(hmenu, IDM_ACTION_OPEN_MAP, has_focused_map);
     set_menu_enabled(hmenu, IDM_FILE_EXPORT_VCARD, has_visible || has_checked);
     set_menu_enabled(hmenu, IDM_FILE_EXPORT_ML, has_checked);
     set_menu_enabled(hmenu, IDM_FILE_EXPORT_CSV, has_any_contacts);
@@ -268,6 +302,13 @@ pub(super) fn sync_menu_states() {
 }
 
 pub(super) fn show_context_menu(hwnd: HWND, screen_pt: POINT) {
+    let focused = focused_contact_clone();
+    let has_focused_mail = focused
+        .as_ref()
+        .is_some_and(|c| build_mailto_url(c).is_some());
+    let has_focused_map = focused
+        .as_ref()
+        .is_some_and(|c| build_google_maps_url(c).is_some());
     let prep = with_state(|s| {
         (
             s.read_only,
@@ -283,9 +324,12 @@ pub(super) fn show_context_menu(hwnd: HWND, screen_pt: POINT) {
         append_str(menu, IDM_EDIT_EDIT, "編集(&E)...");
         append_str(menu, IDM_EDIT_DELETE, "削除(&D)");
         AppendMenuW(menu, MF_SEPARATOR, 0, null());
+        append_str(menu, IDM_ACTION_SEND_MAIL, "メールを作成(&M)");
+        append_str(menu, IDM_ACTION_OPEN_MAP, "Google マップで住所を開く(&P)");
+        AppendMenuW(menu, MF_SEPARATOR, 0, null());
         append_str(menu, IDM_VIEW_SHOW_QR, "二次元コードを表示(&Q)...");
         append_str(menu, IDM_FILE_EXPORT_VCARD, "vCard エクスポート(&V)...");
-        append_str(menu, IDM_FILE_EXPORT_ML, "メーリングリスト出力(&M)...");
+        append_str(menu, IDM_FILE_EXPORT_ML, "メーリングリスト出力(&L)...");
         AppendMenuW(menu, MF_SEPARATOR, 0, null());
         append_str(menu, IDM_CAT_BULK_MOVE, "カテゴリーを一括変更(&G)...");
         append_str(
@@ -296,6 +340,8 @@ pub(super) fn show_context_menu(hwnd: HWND, screen_pt: POINT) {
 
         set_menu_enabled(menu, IDM_EDIT_EDIT, !read_only && has_visible);
         set_menu_enabled(menu, IDM_EDIT_DELETE, !read_only && has_visible);
+        set_menu_enabled(menu, IDM_ACTION_SEND_MAIL, has_focused_mail);
+        set_menu_enabled(menu, IDM_ACTION_OPEN_MAP, has_focused_map);
         set_menu_enabled(menu, IDM_VIEW_SHOW_QR, has_visible);
         set_menu_enabled(menu, IDM_FILE_EXPORT_VCARD, has_visible || has_checked);
         set_menu_enabled(menu, IDM_FILE_EXPORT_ML, has_checked);
@@ -321,12 +367,15 @@ pub(super) fn show_context_menu(hwnd: HWND, screen_pt: POINT) {
 pub(super) fn dispatch_command(hwnd: HWND, id: u16) {
     match id {
         IDM_FILE_NEW => action_new_contact(hwnd),
+        IDM_FILE_IMPORT_VCARD => action_import_vcard(hwnd),
         IDM_FILE_EXPORT_VCARD => action_export_vcard(hwnd),
         IDM_FILE_EXPORT_ML => action_export_mailing_list(hwnd),
         IDM_FILE_EXPORT_CSV => action_export_csv(hwnd),
         IDM_FILE_EXIT => unsafe {
             SendMessageW(hwnd, WM_CLOSE, 0, 0);
         },
+        IDM_EDIT_UNDO => action_undo(hwnd),
+        IDM_EDIT_REDO => action_redo(hwnd),
         IDM_EDIT_EDIT => action_edit_contact(hwnd),
         IDM_EDIT_DELETE => action_delete_contact(hwnd),
         IDM_EDIT_BULK_DELETE => action_bulk_delete(hwnd),
@@ -347,6 +396,8 @@ pub(super) fn dispatch_command(hwnd: HWND, id: u16) {
         IDM_VIEW_SORT_CREATED_ASC => action_set_sort(SortKey::CreatedAt, SortOrder::Asc),
         IDM_VIEW_SORT_CREATED_DESC => action_set_sort(SortKey::CreatedAt, SortOrder::Desc),
         IDM_VIEW_SHOW_QR => action_show_qr(hwnd),
+        IDM_ACTION_SEND_MAIL => action_send_mail(hwnd),
+        IDM_ACTION_OPEN_MAP => action_open_map(hwnd),
         IDM_CAT_MANAGE => action_manage_categories(hwnd),
         IDM_CAT_BULK_MOVE => action_bulk_move_category(hwnd),
         IDM_MISSING_NONE => action_set_missing_filter(MissingFieldFilter::None),

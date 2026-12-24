@@ -44,7 +44,7 @@ use quickcard::filter::ALL_CATEGORIES_ID;
 use quickcard::model::{SortKey, SortOrder};
 
 use self::actions::{action_check_all_visible, action_edit_contact, action_set_sort};
-use self::menu::{build_menu_bar, dispatch_command, show_context_menu};
+use self::menu::{build_menu_bar, dispatch_command, show_context_menu, sync_menu_states};
 use self::view::{
     empty_list_message, focused_list_row, refresh_category_combo, refresh_list_and_status,
     refresh_status_only, update_main_title,
@@ -495,6 +495,11 @@ unsafe fn handle_wm_notify(hwnd: HWND, l_param: LPARAM) -> Option<LRESULT> {
                     }
                 });
                 refresh_status_only(None, false);
+            } else if (lv.uChanged & LVIF_STATE) != 0
+                && (lv.uOldState & (LVIS_FOCUSED | LVIS_SELECTED))
+                    != (lv.uNewState & (LVIS_FOCUSED | LVIS_SELECTED))
+            {
+                sync_menu_states();
             }
         } else if nm.code == LVN_COLUMNCLICK {
             let lv = &*(l_param as *const NMLISTVIEW);
@@ -782,6 +787,8 @@ fn handle_global_shortcuts(hwnd_main: HWND, msg: &MSG) -> bool {
     }
 
     // グローバルショートカット
+    let focus = unsafe { GetFocus() };
+    let hwnd_search = with_ui(|u| u.hwnd_search_edit).unwrap_or(null_mut());
     if ctrl && !shift {
         match msg.wParam as u8 {
             b'N' => {
@@ -800,10 +807,22 @@ fn handle_global_shortcuts(hwnd_main: HWND, msg: &MSG) -> bool {
                 dispatch_command(hwnd_main, IDM_FILE_EXPORT_ML);
                 return true;
             }
+            b'Z' if focus != hwnd_search => {
+                dispatch_command(hwnd_main, IDM_EDIT_UNDO);
+                return true;
+            }
+            b'Y' if focus != hwnd_search => {
+                dispatch_command(hwnd_main, IDM_EDIT_REDO);
+                return true;
+            }
             _ => {}
         }
     } else if ctrl && shift {
         match msg.wParam as u8 {
+            b'I' => {
+                dispatch_command(hwnd_main, IDM_FILE_IMPORT_VCARD);
+                return true;
+            }
             b'V' => {
                 dispatch_command(hwnd_main, IDM_FILE_EXPORT_VCARD);
                 return true;
@@ -816,12 +835,15 @@ fn handle_global_shortcuts(hwnd_main: HWND, msg: &MSG) -> bool {
                 dispatch_command(hwnd_main, IDM_EDIT_UNCHECK_ALL);
                 return true;
             }
+            b'Z' if focus != hwnd_search => {
+                dispatch_command(hwnd_main, IDM_EDIT_REDO);
+                return true;
+            }
             _ => {}
         }
     }
 
     // リストビューフォーカス時限定ショートカット（Space は OS 標準に委譲）
-    let focus = unsafe { GetFocus() };
     let hwnd_list = with_ui(|u| u.hwnd_list).unwrap_or(null_mut());
     if focus == hwnd_list {
         if ctrl && !shift && msg.wParam == b'A' as usize {

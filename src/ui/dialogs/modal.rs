@@ -241,6 +241,32 @@ pub(crate) fn run_modal_loop(
     on_ctrl_s: Option<u16>,
     multiline_ro_edits: &[HWND],
 ) {
+    run_modal_loop_with_undo(
+        dlg,
+        parent,
+        done_check,
+        on_default_enter,
+        on_cancel_esc,
+        on_ctrl_s,
+        None,
+        None,
+        multiline_ro_edits,
+    );
+}
+
+/// Undo (`Ctrl+Z`) / Redo (`Ctrl+Y`, `Ctrl+Shift+Z`) ショートカット対応のモーダルループ。
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn run_modal_loop_with_undo(
+    dlg: HWND,
+    parent: HWND,
+    done_check: impl Fn() -> bool,
+    on_default_enter: Option<u16>,
+    on_cancel_esc: Option<u16>,
+    on_ctrl_s: Option<u16>,
+    on_undo: Option<u16>,
+    on_redo: Option<u16>,
+    multiline_ro_edits: &[HWND],
+) {
     unsafe {
         if !parent.is_null() {
             EnableWindow(parent, 0);
@@ -250,6 +276,8 @@ pub(crate) fn run_modal_loop(
         let mut quit_code: Option<i32> = None;
         let mut suppress_tab_char = false;
         let mut suppress_ctrl_a_char = false;
+        let mut suppress_ctrl_z_char = false;
+        let mut suppress_ctrl_y_char = false;
 
         while !done_check() {
             let ret = GetMessageW(&raw mut msg, null_mut(), 0, 0);
@@ -268,6 +296,53 @@ pub(crate) fn run_modal_loop(
             if msg.message == WM_CHAR && msg.wParam == 0x01 && suppress_ctrl_a_char {
                 suppress_ctrl_a_char = false;
                 continue;
+            }
+            if msg.message == WM_CHAR && msg.wParam == 0x1A && suppress_ctrl_z_char {
+                suppress_ctrl_z_char = false;
+                continue;
+            }
+            if msg.message == WM_CHAR && msg.wParam == 0x19 && suppress_ctrl_y_char {
+                suppress_ctrl_y_char = false;
+                continue;
+            }
+            if (on_undo.is_some() || on_redo.is_some())
+                && msg.message == WM_KEYDOWN
+                && (msg.wParam == b'Z' as usize || msg.wParam == b'Y' as usize)
+            {
+                let ctrl = (GetKeyState(VK_CONTROL as i32) as u16 & 0x8000) != 0;
+                let alt = (GetKeyState(VK_MENU as i32) as u16 & 0x8000) != 0;
+                let shift = (GetKeyState(VK_SHIFT as i32) as u16 & 0x8000) != 0;
+                if ctrl && !alt {
+                    if msg.wParam == b'Z' as usize
+                        && !shift
+                        && let Some(undo_id) = on_undo
+                    {
+                        suppress_ctrl_z_char = true;
+                        SendMessageW(
+                            dlg,
+                            windows_sys::Win32::UI::WindowsAndMessaging::WM_COMMAND,
+                            undo_id as WPARAM,
+                            0,
+                        );
+                        continue;
+                    } else if ((msg.wParam == b'Y' as usize && !shift)
+                        || (msg.wParam == b'Z' as usize && shift))
+                        && let Some(redo_id) = on_redo
+                    {
+                        if msg.wParam == b'Y' as usize {
+                            suppress_ctrl_y_char = true;
+                        } else {
+                            suppress_ctrl_z_char = true;
+                        }
+                        SendMessageW(
+                            dlg,
+                            windows_sys::Win32::UI::WindowsAndMessaging::WM_COMMAND,
+                            redo_id as WPARAM,
+                            0,
+                        );
+                        continue;
+                    }
+                }
             }
             if msg.message == WM_KEYDOWN && msg.wParam == b'A' as usize {
                 let ctrl = (GetKeyState(VK_CONTROL as i32) as u16 & 0x8000) != 0;

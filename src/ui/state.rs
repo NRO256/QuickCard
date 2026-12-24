@@ -9,6 +9,7 @@ use windows_sys::Win32::Graphics::Gdi::HFONT;
 use windows_sys::Win32::UI::WindowsAndMessaging::{HICON, HMENU};
 
 use quickcard::config::AppConfig;
+use quickcard::history::UndoHistory;
 use quickcard::model::{AddressBook, MissingFieldFilter};
 
 pub(crate) const PORTAL_URL: &str = "https://nro256.github.io/portal/";
@@ -35,6 +36,7 @@ pub(crate) const IDM_FILE_NEW: u16 = 1001;
 pub(crate) const IDM_FILE_EXPORT_VCARD: u16 = 1002;
 pub(crate) const IDM_FILE_EXPORT_ML: u16 = 1003;
 pub(crate) const IDM_FILE_EXPORT_CSV: u16 = 1004;
+pub(crate) const IDM_FILE_IMPORT_VCARD: u16 = 1005;
 pub(crate) const IDM_FILE_EXIT: u16 = 1009;
 
 pub(crate) const IDM_EDIT_EDIT: u16 = 1101;
@@ -43,6 +45,8 @@ pub(crate) const IDM_EDIT_BULK_DELETE: u16 = 1103;
 pub(crate) const IDM_EDIT_CHECK_ALL_VISIBLE: u16 = 1104;
 pub(crate) const IDM_EDIT_UNCHECK_ALL: u16 = 1105;
 pub(crate) const IDM_EDIT_FOCUS_SEARCH: u16 = 1106;
+pub(crate) const IDM_EDIT_UNDO: u16 = 1107;
+pub(crate) const IDM_EDIT_REDO: u16 = 1108;
 
 pub(crate) const IDM_VIEW_SORT_KANA_ASC: u16 = 1201;
 pub(crate) const IDM_VIEW_SORT_KANA_DESC: u16 = 1202;
@@ -51,6 +55,8 @@ pub(crate) const IDM_VIEW_SORT_NAME_DESC: u16 = 1204;
 pub(crate) const IDM_VIEW_SORT_CREATED_ASC: u16 = 1205;
 pub(crate) const IDM_VIEW_SORT_CREATED_DESC: u16 = 1206;
 pub(crate) const IDM_VIEW_SHOW_QR: u16 = 1210;
+pub(crate) const IDM_ACTION_SEND_MAIL: u16 = 1220;
+pub(crate) const IDM_ACTION_OPEN_MAP: u16 = 1221;
 
 pub(crate) const IDM_CAT_MANAGE: u16 = 1301;
 pub(crate) const IDM_CAT_BULK_MOVE: u16 = 1302;
@@ -99,6 +105,7 @@ pub(crate) struct AppState {
     pub(crate) checked_ids: HashSet<String>,
     pub(crate) status_parts: [String; 4],
     pub(crate) status_message: String,
+    pub(crate) history: UndoHistory<AddressBook>,
     pub(crate) modal_open: bool,
 }
 
