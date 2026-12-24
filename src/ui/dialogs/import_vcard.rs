@@ -2,27 +2,25 @@
 
 use std::cell::Cell;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::ptr::{null, null_mut};
+use std::ptr::null_mut;
 
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
-use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::SetFocus;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    BS_AUTOCHECKBOX, CreateWindowExW, SendMessageW, SetWindowLongPtrW, WM_CLOSE, WM_COMMAND,
-    WM_CREATE, WS_CHILD, WS_CLIPSIBLINGS, WS_TABSTOP, WS_VISIBLE,
+    SendMessageW, SetWindowLongPtrW, WM_CLOSE, WM_COMMAND, WM_CREATE,
 };
 
 use quickcard::model::{Category, UNCATEGORIZED_ID};
 
 use super::super::ffi_ext::*;
 use super::super::helpers::{
-    create_combobox, create_label, create_push_button, create_static, get_window_dpi, scale_dpi,
-    send_set_font, with_wide,
+    create_checkbox, create_combobox, create_label, create_push_button, create_static,
+    get_window_dpi, scale_dpi, send_set_font, with_wide,
 };
-use super::super::theme::{apply_standard_control_theme, get_paint_theme};
+use super::super::theme::get_paint_theme;
 use super::modal::{
-    create_modal_window, default_modal_def_proc, get_modal_data, handle_modal_theme_message,
-    register_modal_class, run_modal_loop,
+    ModalLoopConfig, create_modal_window, default_modal_def_proc, get_modal_data,
+    handle_modal_theme_message, register_modal_class, run_modal_loop,
 };
 
 const CLASS_NAME: &str = "QuickCardVCardImportDlg";
@@ -147,32 +145,14 @@ unsafe extern "system" fn import_wnd_proc(
                 st.hwnd_cat_combo = h_cb;
 
                 let chk_y = cat_y + scale_dpi(38, dpi);
-                let h_chk = with_wide("BUTTON", |cls| {
-                    with_wide(&st.skip_label, |t| {
-                        CreateWindowExW(
-                            0,
-                            cls,
-                            t,
-                            WS_CHILD
-                                | WS_VISIBLE
-                                | WS_TABSTOP
-                                | WS_CLIPSIBLINGS
-                                | BS_AUTOCHECKBOX as u32,
-                            m,
-                            chk_y,
-                            w,
-                            scale_dpi(24, dpi),
-                            hwnd,
-                            ID_SKIP_DUP_CHK as _,
-                            GetModuleHandleW(null()),
-                            null(),
-                        )
-                    })
-                });
-                send_set_font(h_chk, font);
-                apply_standard_control_theme(h_chk, false);
-                SendMessageW(h_chk, BM_SETCHECK, BST_CHECKED, 0);
-                st.hwnd_skip_chk = h_chk;
+                st.hwnd_skip_chk = create_checkbox(
+                    hwnd,
+                    &st.skip_label,
+                    (m, chk_y, w, scale_dpi(24, dpi)),
+                    ID_SKIP_DUP_CHK,
+                    0,
+                    true,
+                );
 
                 let btn_y = chk_y + scale_dpi(40, dpi);
                 let btn_w = scale_dpi(120, dpi);
@@ -281,10 +261,11 @@ pub(crate) fn show_vcard_import_dialog(
         dlg,
         parent,
         || state.done.get(),
-        Some(ID_IMPORT),
-        Some(ID_CANCEL),
-        None,
-        &[],
+        &ModalLoopConfig {
+            on_default_enter: Some(ID_IMPORT),
+            on_cancel_esc: Some(ID_CANCEL),
+            ..Default::default()
+        },
     );
     state.result
 }

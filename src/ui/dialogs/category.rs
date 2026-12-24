@@ -24,8 +24,8 @@ use super::super::helpers::{
 use super::super::theme::{apply_standard_control_theme, get_paint_theme};
 use super::super::uia;
 use super::modal::{
-    create_modal_window, default_modal_def_proc, get_modal_data, handle_modal_theme_message,
-    register_modal_class, run_modal_loop,
+    ModalLoopConfig, create_modal_window, default_modal_def_proc, get_modal_data,
+    handle_modal_theme_message, register_modal_class, run_modal_loop,
 };
 
 const CAT_MGR_CLASS: &str = "QuickCardCatMgrDlg";
@@ -455,10 +455,10 @@ pub(crate) fn show_category_manager_dialog(
         dlg,
         parent,
         || state.done.get(),
-        None,
-        Some(ID_CLOSE),
-        None,
-        &[],
+        &ModalLoopConfig {
+            on_cancel_esc: Some(ID_CLOSE),
+            ..Default::default()
+        },
     );
     if state.changed {
         for (i, c) in state.categories.iter_mut().enumerate() {
@@ -618,10 +618,11 @@ pub(crate) fn show_bulk_move_dialog(
         dlg,
         parent,
         || state.done.get(),
-        Some(ID_OK),
-        Some(ID_CLOSE),
-        None,
-        &[],
+        &ModalLoopConfig {
+            on_default_enter: Some(ID_OK),
+            on_cancel_esc: Some(ID_CLOSE),
+            ..Default::default()
+        },
     );
     state.selected_category_id
 }

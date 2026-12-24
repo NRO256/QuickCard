@@ -16,8 +16,8 @@ use super::super::helpers::{
 use super::super::state::{APP_AUTHOR, APP_LICENSE, APP_NAME, APP_VERSION};
 use super::super::theme::get_paint_theme;
 use super::modal::{
-    create_modal_window, default_modal_def_proc, get_modal_data, handle_modal_theme_message,
-    register_modal_class, run_modal_loop,
+    ModalLoopConfig, create_modal_window, default_modal_def_proc, get_modal_data,
+    handle_modal_theme_message, register_modal_class, run_modal_loop,
 };
 
 const CLASS_NAME: &str = "QuickCardAboutDlg";
@@ -115,9 +115,10 @@ pub(crate) fn show_about_dialog(parent: HWND) {
         dlg,
         parent,
         || state.done.get(),
-        Some(IDOK),
-        Some(IDCANCEL),
-        None,
-        &[],
+        &ModalLoopConfig {
+            on_default_enter: Some(IDOK),
+            on_cancel_esc: Some(IDCANCEL),
+            ..Default::default()
+        },
     );
 }

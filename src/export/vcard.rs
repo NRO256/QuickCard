@@ -1,7 +1,5 @@
 //! vCard 3.0（RFC 2426）エクスポート・エスケープ・75 オクテット折り返し。
 
-use std::fs::File;
-use std::io::Write;
 use std::path::Path;
 
 use crate::model::Contact;
@@ -144,10 +142,7 @@ pub fn format_contacts_vcard(contacts: &[&Contact], options: VCardOptions) -> St
 
 /// vCard 文字列を UTF-8（BOM なし）で書き出し、ディスクへフラッシュする。
 pub fn write_vcard_file(path: &Path, content: &str) -> Result<(), std::io::Error> {
-    let mut f = File::create(path)?;
-    f.write_all(content.as_bytes())?;
-    f.sync_all()?;
-    Ok(())
+    super::write_utf8_file_synced(path, content, false)
 }
 
 fn is_windows_reserved_device_name(name: &str) -> bool {

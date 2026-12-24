@@ -2,7 +2,6 @@
 
 use std::path::Path;
 
-use crate::export::mailing_list::write_utf8_text;
 use crate::model::{AddressBook, Contact};
 
 pub const CSV_HEADERS: [&str; 12] = [
@@ -65,7 +64,7 @@ pub fn format_contacts_csv(book: &AddressBook, contacts: &[&Contact]) -> String 
 
 /// カンマ区切りテキストを UTF-8（BOM なし）で書き出す。
 pub fn write_csv_file(path: &Path, text: &str) -> Result<(), std::io::Error> {
-    write_utf8_text(path, text, false)
+    super::write_utf8_file_synced(path, text, false)
 }
 
 /// 既定ファイル名（`contacts_all_YYYYMMDD.txt`）を返す。

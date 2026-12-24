@@ -16,16 +16,16 @@ use windows_sys::Win32::UI::Controls::Dialogs::{
 };
 use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    BS_DEFPUSHBUTTON, CBS_AUTOHSCROLL, CBS_DROPDOWN, CBS_DROPDOWNLIST, CreateWindowExW,
-    ES_AUTOHSCROLL, GetWindowTextLengthW, GetWindowTextW, MB_ICONERROR, MB_ICONINFORMATION,
-    MB_ICONWARNING, MB_OK, MessageBoxW, SendMessageW, SetWindowTextW, WS_CHILD, WS_CLIPSIBLINGS,
-    WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
+    BS_AUTOCHECKBOX, BS_DEFPUSHBUTTON, CBS_AUTOHSCROLL, CBS_DROPDOWN, CBS_DROPDOWNLIST,
+    CreateWindowExW, ES_AUTOHSCROLL, GetWindowTextLengthW, GetWindowTextW, MB_ICONERROR,
+    MB_ICONINFORMATION, MB_ICONWARNING, MB_OK, MessageBoxW, SendMessageW, SetWindowTextW, WS_CHILD,
+    WS_CLIPSIBLINGS, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
 };
 
 use super::ffi_ext::{
-    CF_UNICODETEXT, EM_SETCUEBANNER, EM_SETLIMITTEXT, GMEM_MOVEABLE, OFN_FILEMUSTEXIST,
-    OFN_NOCHANGEDIR, OFN_OVERWRITEPROMPT, OFN_PATHMUSTEXIST, SS_CENTERIMAGE, SS_LEFT, SS_NOPREFIX,
-    WS_EX_CLIENTEDGE,
+    BM_SETCHECK, BST_CHECKED, CF_UNICODETEXT, EM_SETCUEBANNER, EM_SETLIMITTEXT, GMEM_MOVEABLE,
+    OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR, OFN_OVERWRITEPROMPT, OFN_PATHMUSTEXIST, SS_CENTERIMAGE,
+    SS_LEFT, SS_NOPREFIX, WS_EX_CLIENTEDGE,
 };
 use super::theme::{apply_standard_control_theme, get_paint_theme};
 
@@ -100,21 +100,21 @@ pub(crate) fn escape_menu_ampersand(s: &str) -> String {
     s.replace('&', "&&")
 }
 
-/// アクセスキー（`&`）を有効にする入力ラベルを作成する（`SS_NOPREFIX` なし・垂直中央揃え）。
-pub(crate) fn create_label(
+fn create_static_with_style(
     parent: HWND,
     text: &str,
     rect: (i32, i32, i32, i32),
     id: usize,
+    extra_style: u32,
 ) -> HWND {
     let (x, y, w, h) = rect;
     with_wide("STATIC", |cls| {
         with_wide(text, |t| unsafe {
-            windows_sys::Win32::UI::WindowsAndMessaging::CreateWindowExW(
+            CreateWindowExW(
                 0,
                 cls,
                 t,
-                WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | SS_LEFT | SS_CENTERIMAGE,
+                WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | SS_LEFT | extra_style,
                 x,
                 y,
                 w,
@@ -128,6 +128,16 @@ pub(crate) fn create_label(
     })
 }
 
+/// アクセスキー（`&`）を有効にする入力ラベルを作成する（`SS_NOPREFIX` なし・垂直中央揃え）。
+pub(crate) fn create_label(
+    parent: HWND,
+    text: &str,
+    rect: (i32, i32, i32, i32),
+    id: usize,
+) -> HWND {
+    create_static_with_style(parent, text, rect, id, SS_CENTERIMAGE)
+}
+
 /// 動的表示用 `STATIC` を作成する（`SS_NOPREFIX` ありで `&` をそのまま表示）。
 pub(crate) fn create_static(
     parent: HWND,
@@ -135,25 +145,7 @@ pub(crate) fn create_static(
     rect: (i32, i32, i32, i32),
     id: usize,
 ) -> HWND {
-    let (x, y, w, h) = rect;
-    with_wide("STATIC", |cls| {
-        with_wide(text, |t| unsafe {
-            windows_sys::Win32::UI::WindowsAndMessaging::CreateWindowExW(
-                0,
-                cls,
-                t,
-                WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | SS_LEFT | SS_NOPREFIX,
-                x,
-                y,
-                w,
-                h,
-                parent,
-                id as _,
-                GetModuleHandleW(null()),
-                null(),
-            )
-        })
-    })
+    create_static_with_style(parent, text, rect, id, SS_NOPREFIX)
 }
 
 pub(crate) fn show_info(owner: HWND, title: &str, body: &str) {
@@ -233,14 +225,7 @@ pub(crate) fn copy_text_to_clipboard(owner: HWND, text: &str) -> Result<(), Stri
     Ok(())
 }
 
-/// 名前を付けて保存ダイアログを表示する（`OFN_NOCHANGEDIR` 付き）。
-pub(crate) fn save_file_dialog(
-    owner: HWND,
-    title: &str,
-    filter_pairs: &[(&str, &str)],
-    default_ext: &str,
-    default_name: &str,
-) -> Option<PathBuf> {
+fn build_file_filter_wide(filter_pairs: &[(&str, &str)]) -> Vec<u16> {
     let mut filter_w = Vec::new();
     for (desc, pat) in filter_pairs {
         filter_w.extend(desc.encode_utf16());
@@ -249,7 +234,32 @@ pub(crate) fn save_file_dialog(
         filter_w.push(0);
     }
     filter_w.push(0);
+    filter_w
+}
 
+fn path_from_wide_buf(file_buf: &[u16]) -> Option<PathBuf> {
+    let nul_pos = file_buf
+        .iter()
+        .position(|&c| c == 0)
+        .unwrap_or(file_buf.len());
+    let path_str = String::from_utf16_lossy(&file_buf[..nul_pos]);
+    let p = Path::new(&path_str);
+    if p.as_os_str().is_empty() {
+        None
+    } else {
+        Some(p.to_path_buf())
+    }
+}
+
+/// 名前を付けて保存ダイアログを表示する（`OFN_NOCHANGEDIR` 付き）。
+pub(crate) fn save_file_dialog(
+    owner: HWND,
+    title: &str,
+    filter_pairs: &[(&str, &str)],
+    default_ext: &str,
+    default_name: &str,
+) -> Option<PathBuf> {
+    let filter_w = build_file_filter_wide(filter_pairs);
     let mut file_buf = vec![0u16; 1024];
     for (i, u) in default_name
         .encode_utf16()
@@ -272,21 +282,10 @@ pub(crate) fn save_file_dialog(
     ofn.lpstrDefExt = ext_w.as_ptr();
     ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
 
-    let ok = unsafe { GetSaveFileNameW(&raw mut ofn) };
-    if ok == 0 {
+    if unsafe { GetSaveFileNameW(&raw mut ofn) } == 0 {
         return None;
     }
-    let nul_pos = file_buf
-        .iter()
-        .position(|&c| c == 0)
-        .unwrap_or(file_buf.len());
-    let path_str = String::from_utf16_lossy(&file_buf[..nul_pos]);
-    let p = Path::new(&path_str);
-    if p.as_os_str().is_empty() {
-        None
-    } else {
-        Some(p.to_path_buf())
-    }
+    path_from_wide_buf(&file_buf)
 }
 
 /// ファイルを開くダイアログを表示する（`OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR` 付き）。
@@ -295,15 +294,7 @@ pub(crate) fn open_file_dialog(
     title: &str,
     filter_pairs: &[(&str, &str)],
 ) -> Option<PathBuf> {
-    let mut filter_w = Vec::new();
-    for (desc, pat) in filter_pairs {
-        filter_w.extend(desc.encode_utf16());
-        filter_w.push(0);
-        filter_w.extend(pat.encode_utf16());
-        filter_w.push(0);
-    }
-    filter_w.push(0);
-
+    let filter_w = build_file_filter_wide(filter_pairs);
     let mut file_buf = vec![0u16; 1024];
     let title_w = to_wide(title);
 
@@ -316,21 +307,10 @@ pub(crate) fn open_file_dialog(
     ofn.lpstrTitle = title_w.as_ptr();
     ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
 
-    let ok = unsafe { GetOpenFileNameW(&raw mut ofn) };
-    if ok == 0 {
+    if unsafe { GetOpenFileNameW(&raw mut ofn) } == 0 {
         return None;
     }
-    let nul_pos = file_buf
-        .iter()
-        .position(|&c| c == 0)
-        .unwrap_or(file_buf.len());
-    let path_str = String::from_utf16_lossy(&file_buf[..nul_pos]);
-    let p = Path::new(&path_str);
-    if p.as_os_str().is_empty() {
-        None
-    } else {
-        Some(p.to_path_buf())
-    }
+    path_from_wide_buf(&file_buf)
 }
 
 pub(crate) fn send_set_font(hwnd: HWND, font: windows_sys::Win32::Graphics::Gdi::HFONT) {
@@ -451,5 +431,48 @@ pub(crate) fn create_combobox(
     });
     send_set_font(hwnd, get_paint_theme().font);
     apply_standard_control_theme(hwnd, false);
+    hwnd
+}
+
+/// 標準テーマ・現在フォント適用済みのチェックボックス（`BS_AUTOCHECKBOX`）を作成する。
+pub(crate) fn create_checkbox(
+    parent: HWND,
+    text: &str,
+    rect: (i32, i32, i32, i32),
+    id: usize,
+    extra_style: u32,
+    checked: bool,
+) -> HWND {
+    let (x, y, w, h) = rect;
+    let hwnd = with_wide("BUTTON", |cls| {
+        with_wide(text, |t| unsafe {
+            CreateWindowExW(
+                0,
+                cls,
+                t,
+                WS_CHILD
+                    | WS_VISIBLE
+                    | WS_TABSTOP
+                    | WS_CLIPSIBLINGS
+                    | extra_style
+                    | BS_AUTOCHECKBOX as u32,
+                x,
+                y,
+                w,
+                h,
+                parent,
+                id as _,
+                GetModuleHandleW(null()),
+                null(),
+            )
+        })
+    });
+    send_set_font(hwnd, get_paint_theme().font);
+    apply_standard_control_theme(hwnd, true);
+    if checked {
+        unsafe {
+            SendMessageW(hwnd, BM_SETCHECK, BST_CHECKED, 0);
+        }
+    }
     hwnd
 }

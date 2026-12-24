@@ -8,9 +8,8 @@ use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::SetFocus;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    BS_AUTOCHECKBOX, BS_AUTORADIOBUTTON, CreateWindowExW, MessageBoxW, SendMessageW,
-    SetWindowLongPtrW, WM_CLOSE, WM_COMMAND, WM_CREATE, WS_CHILD, WS_CLIPSIBLINGS, WS_GROUP,
-    WS_TABSTOP, WS_VISIBLE,
+    BS_AUTORADIOBUTTON, CreateWindowExW, MessageBoxW, SendMessageW, SetWindowLongPtrW, WM_CLOSE,
+    WM_COMMAND, WM_CREATE, WS_CHILD, WS_CLIPSIBLINGS, WS_GROUP, WS_TABSTOP, WS_VISIBLE,
 };
 
 use quickcard::export::mailing_list::{
@@ -20,13 +19,13 @@ use quickcard::model::{Contact, MailingListFormat, today_yyyymmdd_local};
 
 use super::super::ffi_ext::*;
 use super::super::helpers::{
-    copy_text_to_clipboard, create_push_button, create_static, get_window_dpi, save_file_dialog,
-    scale_dpi, send_set_font, show_error, with_wide,
+    copy_text_to_clipboard, create_checkbox, create_push_button, create_static, get_window_dpi,
+    save_file_dialog, scale_dpi, send_set_font, show_error, with_wide,
 };
 use super::super::theme::{apply_standard_control_theme, get_paint_theme};
 use super::modal::{
-    create_modal_window, default_modal_def_proc, get_modal_data, handle_modal_theme_message,
-    register_modal_class, run_modal_loop,
+    ModalLoopConfig, create_modal_window, default_modal_def_proc, get_modal_data,
+    handle_modal_theme_message, register_modal_class, run_modal_loop,
 };
 
 const CLASS_NAME: &str = "QuickCardMailingListDlg";
@@ -281,34 +280,14 @@ unsafe extern "system" fn ml_wnd_proc(
                     }
                 }
 
-                st.hwnd_bom = with_wide("BUTTON", |cls| {
-                    with_wide("UTF-8（BOM 付き）で保存する(&B)", |t| {
-                        CreateWindowExW(
-                            0,
-                            cls,
-                            t,
-                            WS_CHILD
-                                | WS_VISIBLE
-                                | WS_TABSTOP
-                                | WS_CLIPSIBLINGS
-                                | WS_GROUP
-                                | BS_AUTOCHECKBOX as u32,
-                            m,
-                            y0 + scale_dpi(66, dpi),
-                            w,
-                            scale_dpi(24, dpi),
-                            hwnd,
-                            IDC_BOM as _,
-                            GetModuleHandleW(null()),
-                            null(),
-                        )
-                    })
-                });
-                send_set_font(st.hwnd_bom, font);
-                apply_standard_control_theme(st.hwnd_bom, true);
-                if st.utf8_bom {
-                    SendMessageW(st.hwnd_bom, BM_SETCHECK, BST_CHECKED, 0);
-                }
+                st.hwnd_bom = create_checkbox(
+                    hwnd,
+                    "UTF-8（BOM 付き）で保存する(&B)",
+                    (m, y0 + scale_dpi(66, dpi), w, scale_dpi(24, dpi)),
+                    IDC_BOM as usize,
+                    WS_GROUP,
+                    st.utf8_bom,
+                );
 
                 let by = y0 + scale_dpi(104, dpi);
                 let bw_save = scale_dpi(134, dpi);
@@ -416,10 +395,10 @@ pub(crate) fn show_mailing_list_dialog(
             dlg,
             parent,
             || state.done.get(),
-            None,
-            Some(ID_CLOSE),
-            None,
-            &[],
+            &ModalLoopConfig {
+                on_cancel_esc: Some(ID_CLOSE),
+                ..Default::default()
+            },
         );
     }
     MailingListResult {

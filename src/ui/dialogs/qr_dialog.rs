@@ -17,10 +17,9 @@ use windows_sys::Win32::Graphics::Gdi::{
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::SetFocus;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    BS_AUTOCHECKBOX, CreateWindowExW, ES_AUTOVSCROLL, ES_MULTILINE, ES_READONLY, GetClientRect,
-    MINMAXINFO, MoveWindow, SendMessageW, SetWindowLongPtrW, WM_CLOSE, WM_COMMAND, WM_CREATE,
-    WM_GETMINMAXINFO, WM_PAINT, WM_SIZE, WS_CHILD, WS_CLIPSIBLINGS, WS_TABSTOP, WS_VISIBLE,
-    WS_VSCROLL,
+    CreateWindowExW, ES_AUTOVSCROLL, ES_MULTILINE, ES_READONLY, GetClientRect, MINMAXINFO,
+    MoveWindow, SendMessageW, SetWindowLongPtrW, WM_CLOSE, WM_COMMAND, WM_CREATE, WM_GETMINMAXINFO,
+    WM_PAINT, WM_SIZE, WS_CHILD, WS_CLIPSIBLINGS, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
 };
 
 use quickcard::model::{Contact, QrEccLevel};
@@ -30,14 +29,14 @@ use quickcard::qr::{
 
 use super::super::ffi_ext::*;
 use super::super::helpers::{
-    create_combobox, create_label, create_push_button, get_window_dpi, scale_dpi, send_set_font,
-    set_edit_limit_max, set_window_text, with_wide,
+    create_checkbox, create_combobox, create_label, create_push_button, get_window_dpi, scale_dpi,
+    send_set_font, set_edit_limit_max, set_window_text, with_wide,
 };
 use super::super::theme::{apply_standard_control_theme, get_paint_theme};
 use super::super::uia;
 use super::modal::{
-    create_modal_window, default_modal_def_proc, get_modal_data, handle_modal_theme_message,
-    register_modal_class, run_modal_loop,
+    ModalLoopConfig, create_modal_window, default_modal_def_proc, get_modal_data,
+    handle_modal_theme_message, register_modal_class, run_modal_loop,
 };
 
 const CLASS_NAME: &str = "QuickCardQrDlg";
@@ -285,36 +284,14 @@ unsafe extern "system" fn qr_wnd_proc(
                 let st = &mut *st_ptr;
                 let font = get_paint_theme().font;
 
-                st.hwnd_exclude_addr = with_wide("BUTTON", |cls| {
-                    with_wide(
-                        "住所を含めない(&A)（読み取りやすくする）",
-                        |t| {
-                            CreateWindowExW(
-                                0,
-                                cls,
-                                t,
-                                WS_CHILD
-                                    | WS_VISIBLE
-                                    | WS_TABSTOP
-                                    | WS_CLIPSIBLINGS
-                                    | BS_AUTOCHECKBOX as u32,
-                                0,
-                                0,
-                                10,
-                                10,
-                                hwnd,
-                                IDC_EXCLUDE_ADDR as _,
-                                GetModuleHandleW(null()),
-                                null(),
-                            )
-                        },
-                    )
-                });
-                send_set_font(st.hwnd_exclude_addr, font);
-                apply_standard_control_theme(st.hwnd_exclude_addr, true);
-                if !st.include_address {
-                    SendMessageW(st.hwnd_exclude_addr, BM_SETCHECK, BST_CHECKED, 0);
-                }
+                st.hwnd_exclude_addr = create_checkbox(
+                    hwnd,
+                    "住所を含めない(&A)（読み取りやすくする）",
+                    (0, 0, 10, 10),
+                    IDC_EXCLUDE_ADDR as usize,
+                    0,
+                    !st.include_address,
+                );
 
                 st.hwnd_ecc_label = create_label(
                     hwnd,
@@ -482,10 +459,12 @@ pub(crate) fn show_qr_dialog(
             dlg,
             parent,
             || state.done.get(),
-            Some(ID_CLOSE),
-            Some(ID_CLOSE),
-            None,
-            &[state.hwnd_info_edit],
+            &ModalLoopConfig {
+                on_default_enter: Some(ID_CLOSE),
+                on_cancel_esc: Some(ID_CLOSE),
+                multiline_ro_edits: &[state.hwnd_info_edit],
+                ..Default::default()
+            },
         );
     }
     QrDialogResult {

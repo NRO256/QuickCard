@@ -25,8 +25,8 @@ use super::super::helpers::{
 use super::super::theme::get_paint_theme;
 use super::super::uia;
 use super::modal::{
-    create_modal_window, default_modal_def_proc, get_modal_data, handle_modal_theme_message,
-    register_modal_class, run_modal_loop_with_undo,
+    ModalLoopConfig, create_modal_window, default_modal_def_proc, get_modal_data,
+    handle_modal_theme_message, register_modal_class, run_modal_loop,
 };
 
 const CLASS_NAME: &str = "QuickCardContactDlg";
@@ -58,35 +58,35 @@ struct FieldLayout {
     font: windows_sys::Win32::Graphics::Gdi::HFONT,
 }
 
-#[allow(clippy::too_many_arguments)]
-fn add_text_field(
-    parent: HWND,
-    lay: &FieldLayout,
-    y: &mut i32,
+struct TextFieldSpec<'a> {
     label_id: usize,
-    label_text: &str,
+    label_text: &'a str,
     edit_id: usize,
-    initial: &str,
-    cue_banner: Option<&str>,
-) -> HWND {
-    let lbl = create_label(
-        parent,
-        label_text,
-        (lay.margin, *y, lay.label_w, lay.ctrl_h),
-        label_id,
-    );
-    send_set_font(lbl, lay.font);
-    let edit = create_single_line_edit(
-        parent,
-        (lay.field_x, *y, lay.field_w, lay.ctrl_h),
-        edit_id,
-        initial,
-    );
-    if let Some(hint) = cue_banner {
-        set_edit_cue_banner(edit, hint);
+    initial: &'a str,
+    cue_banner: Option<&'a str>,
+}
+
+impl FieldLayout {
+    fn add_text_field(&self, parent: HWND, y: &mut i32, spec: TextFieldSpec<'_>) -> HWND {
+        let lbl = create_label(
+            parent,
+            spec.label_text,
+            (self.margin, *y, self.label_w, self.ctrl_h),
+            spec.label_id,
+        );
+        send_set_font(lbl, self.font);
+        let edit = create_single_line_edit(
+            parent,
+            (self.field_x, *y, self.field_w, self.ctrl_h),
+            spec.edit_id,
+            spec.initial,
+        );
+        if let Some(hint) = spec.cue_banner {
+            set_edit_cue_banner(edit, hint);
+        }
+        *y += self.row_h;
+        edit
     }
-    *y += lay.row_h;
-    edit
 }
 
 struct ContactDialogState {
@@ -240,75 +240,82 @@ unsafe extern "system" fn contact_wnd_proc(
                 y += lay.row_h;
 
                 // 2〜8. 名前・フリガナ・連絡先・郵便番号
-                st.hwnd_last = add_text_field(
+                st.hwnd_last = lay.add_text_field(
                     hwnd,
-                    &lay,
                     &mut y,
-                    202,
-                    "姓(&L) [必須]:",
-                    IDC_LAST,
-                    &st.initial.last_name,
-                    None,
+                    TextFieldSpec {
+                        label_id: 202,
+                        label_text: "姓(&L) [必須]:",
+                        edit_id: IDC_LAST,
+                        initial: &st.initial.last_name,
+                        cue_banner: None,
+                    },
                 );
-                st.hwnd_first = add_text_field(
+                st.hwnd_first = lay.add_text_field(
                     hwnd,
-                    &lay,
                     &mut y,
-                    203,
-                    "名(&F):",
-                    IDC_FIRST,
-                    &st.initial.first_name,
-                    None,
+                    TextFieldSpec {
+                        label_id: 203,
+                        label_text: "名(&F):",
+                        edit_id: IDC_FIRST,
+                        initial: &st.initial.first_name,
+                        cue_banner: None,
+                    },
                 );
-                st.hwnd_kana_last = add_text_field(
+                st.hwnd_kana_last = lay.add_text_field(
                     hwnd,
-                    &lay,
                     &mut y,
-                    204,
-                    "セイ(&K):",
-                    IDC_KANA_LAST,
-                    &st.initial.last_name_kana,
-                    Some("例: ヤマダ"),
+                    TextFieldSpec {
+                        label_id: 204,
+                        label_text: "セイ(&K):",
+                        edit_id: IDC_KANA_LAST,
+                        initial: &st.initial.last_name_kana,
+                        cue_banner: Some("例: ヤマダ"),
+                    },
                 );
-                st.hwnd_kana_first = add_text_field(
+                st.hwnd_kana_first = lay.add_text_field(
                     hwnd,
-                    &lay,
                     &mut y,
-                    205,
-                    "メイ(&M):",
-                    IDC_KANA_FIRST,
-                    &st.initial.first_name_kana,
-                    Some("例: タロウ"),
+                    TextFieldSpec {
+                        label_id: 205,
+                        label_text: "メイ(&M):",
+                        edit_id: IDC_KANA_FIRST,
+                        initial: &st.initial.first_name_kana,
+                        cue_banner: Some("例: タロウ"),
+                    },
                 );
-                st.hwnd_email = add_text_field(
+                st.hwnd_email = lay.add_text_field(
                     hwnd,
-                    &lay,
                     &mut y,
-                    206,
-                    "メールアドレス(&E):",
-                    IDC_EMAIL,
-                    &st.initial.email,
-                    Some("例: example@example.com"),
+                    TextFieldSpec {
+                        label_id: 206,
+                        label_text: "メールアドレス(&E):",
+                        edit_id: IDC_EMAIL,
+                        initial: &st.initial.email,
+                        cue_banner: Some("例: example@example.com"),
+                    },
                 );
-                st.hwnd_phone = add_text_field(
+                st.hwnd_phone = lay.add_text_field(
                     hwnd,
-                    &lay,
                     &mut y,
-                    207,
-                    "電話番号(&T):",
-                    IDC_PHONE,
-                    &st.initial.phone,
-                    Some("例: 090-1234-5678"),
+                    TextFieldSpec {
+                        label_id: 207,
+                        label_text: "電話番号(&T):",
+                        edit_id: IDC_PHONE,
+                        initial: &st.initial.phone,
+                        cue_banner: Some("例: 090-1234-5678"),
+                    },
                 );
-                st.hwnd_postal = add_text_field(
+                st.hwnd_postal = lay.add_text_field(
                     hwnd,
-                    &lay,
                     &mut y,
-                    208,
-                    "郵便番号(&Z):",
-                    IDC_POSTAL,
-                    &st.initial.postal_code,
-                    Some("例: 123-4567"),
+                    TextFieldSpec {
+                        label_id: 208,
+                        label_text: "郵便番号(&Z):",
+                        edit_id: IDC_POSTAL,
+                        initial: &st.initial.postal_code,
+                        cue_banner: Some("例: 123-4567"),
+                    },
                 );
 
                 // 9. 都道府県（CBS_DROPDOWN・47候補＋手入力可）
@@ -337,35 +344,38 @@ unsafe extern "system" fn contact_wnd_proc(
                 y += lay.row_h;
 
                 // 10〜12. 市区町村・番地・建物名
-                st.hwnd_city = add_text_field(
+                st.hwnd_city = lay.add_text_field(
                     hwnd,
-                    &lay,
                     &mut y,
-                    210,
-                    "市区町村(&I):",
-                    IDC_CITY,
-                    &st.initial.city,
-                    None,
+                    TextFieldSpec {
+                        label_id: 210,
+                        label_text: "市区町村(&I):",
+                        edit_id: IDC_CITY,
+                        initial: &st.initial.city,
+                        cue_banner: None,
+                    },
                 );
-                st.hwnd_street = add_text_field(
+                st.hwnd_street = lay.add_text_field(
                     hwnd,
-                    &lay,
                     &mut y,
-                    211,
-                    "番地(&R):",
-                    IDC_STREET,
-                    &st.initial.street,
-                    None,
+                    TextFieldSpec {
+                        label_id: 211,
+                        label_text: "番地(&R):",
+                        edit_id: IDC_STREET,
+                        initial: &st.initial.street,
+                        cue_banner: None,
+                    },
                 );
-                st.hwnd_building = add_text_field(
+                st.hwnd_building = lay.add_text_field(
                     hwnd,
-                    &lay,
                     &mut y,
-                    212,
-                    "建物名(&B):",
-                    IDC_BUILDING,
-                    &st.initial.building,
-                    None,
+                    TextFieldSpec {
+                        label_id: 212,
+                        label_text: "建物名(&B):",
+                        edit_id: IDC_BUILDING,
+                        initial: &st.initial.building,
+                        cue_banner: None,
+                    },
                 );
                 y += scale_dpi(10, dpi);
 
@@ -547,16 +557,18 @@ pub(crate) fn show_contact_dialog(
     if dlg.is_null() {
         return None;
     }
-    run_modal_loop_with_undo(
+    run_modal_loop(
         dlg,
         parent,
         || state.done.get(),
-        Some(ID_SAVE),
-        Some(ID_CANCEL),
-        Some(ID_SAVE),
-        Some(ID_UNDO),
-        Some(ID_REDO),
-        &[],
+        &ModalLoopConfig {
+            on_default_enter: Some(ID_SAVE),
+            on_cancel_esc: Some(ID_CANCEL),
+            on_ctrl_s: Some(ID_SAVE),
+            on_undo: Some(ID_UNDO),
+            on_redo: Some(ID_REDO),
+            ..Default::default()
+        },
     );
     state.result
 }

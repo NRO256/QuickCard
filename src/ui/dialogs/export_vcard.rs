@@ -16,8 +16,8 @@ use super::super::helpers::{
 };
 use super::super::theme::get_paint_theme;
 use super::modal::{
-    create_modal_window, default_modal_def_proc, get_modal_data, handle_modal_theme_message,
-    register_modal_class, run_modal_loop,
+    ModalLoopConfig, create_modal_window, default_modal_def_proc, get_modal_data,
+    handle_modal_theme_message, register_modal_class, run_modal_loop,
 };
 
 const CLASS_NAME: &str = "QuickCardVCardTargetDlg";
@@ -173,10 +173,11 @@ pub(crate) fn show_vcard_target_dialog(
         dlg,
         parent,
         || state.done.get(),
-        Some(ID_CHECKED),
-        Some(ID_CANCEL),
-        None,
-        &[],
+        &ModalLoopConfig {
+            on_default_enter: Some(ID_CHECKED),
+            on_cancel_esc: Some(ID_CANCEL),
+            ..Default::default()
+        },
     );
     state.choice
 }

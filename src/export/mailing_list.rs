@@ -1,7 +1,5 @@
 //! メーリングリスト出力（2 書式・特殊文字エスケープ・空メール抽出・UTF-8 保存）。
 
-use std::fs::File;
-use std::io::Write;
 use std::path::Path;
 
 use crate::model::{Contact, MailingListFormat};
@@ -75,13 +73,7 @@ pub fn build_mailing_list(contacts: &[&Contact], format: MailingListFormat) -> M
 }
 
 pub fn write_utf8_text(path: &Path, text: &str, with_bom: bool) -> Result<(), std::io::Error> {
-    let mut f = File::create(path)?;
-    if with_bom {
-        f.write_all(&[0xEF, 0xBB, 0xBF])?;
-    }
-    f.write_all(text.as_bytes())?;
-    f.sync_all()?;
-    Ok(())
+    super::write_utf8_file_synced(path, text, with_bom)
 }
 
 pub fn default_mailing_list_filename(yyyymmdd: &str) -> String {

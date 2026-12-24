@@ -231,42 +231,30 @@ fn is_class_combobox(hwnd: HWND) -> bool {
     String::from_utf16_lossy(&buf[..len as usize]).eq_ignore_ascii_case("ComboBox")
 }
 
+/// モーダルループのショートカット・複数行読取専用 EDIT 設定。
+#[derive(Default)]
+pub(crate) struct ModalLoopConfig<'a> {
+    pub(crate) on_default_enter: Option<u16>,
+    pub(crate) on_cancel_esc: Option<u16>,
+    pub(crate) on_ctrl_s: Option<u16>,
+    pub(crate) on_undo: Option<u16>,
+    pub(crate) on_redo: Option<u16>,
+    pub(crate) multiline_ro_edits: &'a [HWND],
+}
+
 /// モーダルループを実行し、安全な順序で破棄する。
 pub(crate) fn run_modal_loop(
     dlg: HWND,
     parent: HWND,
     done_check: impl Fn() -> bool,
-    on_default_enter: Option<u16>,
-    on_cancel_esc: Option<u16>,
-    on_ctrl_s: Option<u16>,
-    multiline_ro_edits: &[HWND],
+    cfg: &ModalLoopConfig<'_>,
 ) {
-    run_modal_loop_with_undo(
-        dlg,
-        parent,
-        done_check,
-        on_default_enter,
-        on_cancel_esc,
-        on_ctrl_s,
-        None,
-        None,
-        multiline_ro_edits,
-    );
-}
-
-/// Undo (`Ctrl+Z`) / Redo (`Ctrl+Y`, `Ctrl+Shift+Z`) ショートカット対応のモーダルループ。
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn run_modal_loop_with_undo(
-    dlg: HWND,
-    parent: HWND,
-    done_check: impl Fn() -> bool,
-    on_default_enter: Option<u16>,
-    on_cancel_esc: Option<u16>,
-    on_ctrl_s: Option<u16>,
-    on_undo: Option<u16>,
-    on_redo: Option<u16>,
-    multiline_ro_edits: &[HWND],
-) {
+    let on_default_enter = cfg.on_default_enter;
+    let on_cancel_esc = cfg.on_cancel_esc;
+    let on_ctrl_s = cfg.on_ctrl_s;
+    let on_undo = cfg.on_undo;
+    let on_redo = cfg.on_redo;
+    let multiline_ro_edits = cfg.multiline_ro_edits;
     unsafe {
         if !parent.is_null() {
             EnableWindow(parent, 0);
