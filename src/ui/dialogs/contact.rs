@@ -7,8 +7,7 @@ use std::ptr::null_mut;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GetParent, GetWindowTextLengthW, SendMessageW, SetWindowLongPtrW, WM_CLOSE, WM_COMMAND,
-    WM_CREATE,
+    GetParent, GetWindowTextLengthW, SendMessageW, WM_CLOSE, WM_COMMAND, WM_CREATE,
 };
 
 use quickcard::history::UndoHistory;
@@ -27,7 +26,7 @@ use super::super::theme::get_paint_theme;
 use super::super::uia;
 use super::modal::{
     ModalLoopConfig, create_modal_window, default_modal_def_proc, get_modal_data,
-    handle_modal_theme_message, register_modal_class, run_modal_loop,
+    handle_modal_theme_message, init_modal_data, register_modal_class, run_modal_loop,
 };
 
 const CLASS_NAME: &str = "QuickCardContactDlg";
@@ -246,6 +245,295 @@ unsafe fn apply_raw_input(st: &mut ContactDialogState, snap: &RawContactInput) {
     }
 }
 
+unsafe fn init_contact_controls(hwnd: HWND, st: &mut ContactDialogState) {
+    let dpi = get_window_dpi(hwnd);
+    let font = get_paint_theme().font;
+
+    let lay = FieldLayout {
+        margin: scale_dpi(16, dpi),
+        label_w: scale_dpi(148, dpi),
+        field_x: scale_dpi(16, dpi) + scale_dpi(148, dpi) + scale_dpi(8, dpi),
+        field_w: scale_dpi(310, dpi),
+        ctrl_h: scale_dpi(24, dpi),
+        row_h: scale_dpi(30, dpi),
+        font,
+    };
+    let mut y = lay.margin;
+
+    // 1. カテゴリー（CBS_DROPDOWNLIST）
+    let l_cat = create_label(
+        hwnd,
+        "カテゴリー(&C):",
+        (lay.margin, y, lay.label_w, lay.ctrl_h),
+        201,
+    );
+    send_set_font(l_cat, font);
+    st.hwnd_cat = create_combobox(
+        hwnd,
+        (lay.field_x, y, lay.field_w, scale_dpi(200, dpi)),
+        IDC_CAT,
+        false,
+    );
+    let mut sel_idx = 0usize;
+    for (i, cat) in st.categories.iter().enumerate() {
+        with_wide(&cat.name, |p| unsafe {
+            SendMessageW(st.hwnd_cat, CB_ADDSTRING, 0, p as LPARAM);
+        });
+        if cat.id == st.initial.category_id {
+            sel_idx = i;
+        }
+    }
+    unsafe {
+        SendMessageW(st.hwnd_cat, CB_SETCURSEL, sel_idx, 0);
+    }
+    y += lay.row_h;
+
+    // 2〜8. 名前・フリガナ・連絡先・郵便番号
+    st.hwnd_last = lay.add_text_field(
+        hwnd,
+        &mut y,
+        TextFieldSpec {
+            label_id: 202,
+            label_text: "姓(&L) [必須]:",
+            edit_id: IDC_LAST,
+            initial: &st.initial.last_name,
+            cue_banner: None,
+        },
+    );
+    st.hwnd_first = lay.add_text_field(
+        hwnd,
+        &mut y,
+        TextFieldSpec {
+            label_id: 203,
+            label_text: "名(&F):",
+            edit_id: IDC_FIRST,
+            initial: &st.initial.first_name,
+            cue_banner: None,
+        },
+    );
+    st.hwnd_kana_last = lay.add_text_field(
+        hwnd,
+        &mut y,
+        TextFieldSpec {
+            label_id: 204,
+            label_text: "セイ(&K):",
+            edit_id: IDC_KANA_LAST,
+            initial: &st.initial.last_name_kana,
+            cue_banner: Some("例: ヤマダ"),
+        },
+    );
+    st.hwnd_kana_first = lay.add_text_field(
+        hwnd,
+        &mut y,
+        TextFieldSpec {
+            label_id: 205,
+            label_text: "メイ(&M):",
+            edit_id: IDC_KANA_FIRST,
+            initial: &st.initial.first_name_kana,
+            cue_banner: Some("例: タロウ"),
+        },
+    );
+    st.hwnd_email = lay.add_text_field(
+        hwnd,
+        &mut y,
+        TextFieldSpec {
+            label_id: 206,
+            label_text: "メールアドレス(&E):",
+            edit_id: IDC_EMAIL,
+            initial: &st.initial.email,
+            cue_banner: Some("例: example@example.com"),
+        },
+    );
+    st.hwnd_phone = lay.add_text_field(
+        hwnd,
+        &mut y,
+        TextFieldSpec {
+            label_id: 207,
+            label_text: "電話番号(&T):",
+            edit_id: IDC_PHONE,
+            initial: &st.initial.phone,
+            cue_banner: Some("例: 090-1234-5678"),
+        },
+    );
+    st.hwnd_postal = lay.add_text_field(
+        hwnd,
+        &mut y,
+        TextFieldSpec {
+            label_id: 208,
+            label_text: "郵便番号(&Z):",
+            edit_id: IDC_POSTAL,
+            initial: &st.initial.postal_code,
+            cue_banner: Some("例: 123-4567"),
+        },
+    );
+
+    // 9. 都道府県（CBS_DROPDOWN・47候補＋手入力可）
+    let l_pref = create_label(
+        hwnd,
+        "都道府県(&P):",
+        (lay.margin, y, lay.label_w, lay.ctrl_h),
+        209,
+    );
+    send_set_font(l_pref, font);
+    st.hwnd_pref = create_combobox(
+        hwnd,
+        (lay.field_x, y, lay.field_w, scale_dpi(240, dpi)),
+        IDC_PREF,
+        true,
+    );
+    with_wide("", |p| unsafe {
+        SendMessageW(st.hwnd_pref, CB_ADDSTRING, 0, p as LPARAM);
+    });
+    for pref in PREFECTURES {
+        with_wide(pref, |p| unsafe {
+            SendMessageW(st.hwnd_pref, CB_ADDSTRING, 0, p as LPARAM);
+        });
+    }
+    set_window_text(st.hwnd_pref, &st.initial.prefecture);
+    y += lay.row_h;
+
+    // 10〜12. 市区町村・番地・建物名
+    st.hwnd_city = lay.add_text_field(
+        hwnd,
+        &mut y,
+        TextFieldSpec {
+            label_id: 210,
+            label_text: "市区町村(&I):",
+            edit_id: IDC_CITY,
+            initial: &st.initial.city,
+            cue_banner: None,
+        },
+    );
+    st.hwnd_street = lay.add_text_field(
+        hwnd,
+        &mut y,
+        TextFieldSpec {
+            label_id: 211,
+            label_text: "番地(&R):",
+            edit_id: IDC_STREET,
+            initial: &st.initial.street,
+            cue_banner: None,
+        },
+    );
+    st.hwnd_building = lay.add_text_field(
+        hwnd,
+        &mut y,
+        TextFieldSpec {
+            label_id: 212,
+            label_text: "建物名(&B):",
+            edit_id: IDC_BUILDING,
+            initial: &st.initial.building,
+            cue_banner: None,
+        },
+    );
+    st.hwnd_memo = lay.add_text_field(
+        hwnd,
+        &mut y,
+        TextFieldSpec {
+            label_id: 213,
+            label_text: "メモ(&N):",
+            edit_id: IDC_MEMO,
+            initial: &st.initial.memo,
+            cue_banner: Some("例: 紹介者・勤務先・備考など（vCard/QRには含まれません）"),
+        },
+    );
+    y += scale_dpi(10, dpi);
+
+    // ボタン
+    let btn_w = scale_dpi(108, dpi);
+    let btn_h = scale_dpi(30, dpi);
+    let right_edge = lay.field_x + lay.field_w;
+    let cancel_x = right_edge - btn_w;
+    let save_x = cancel_x - scale_dpi(10, dpi) - btn_w;
+
+    let _btn_save = create_push_button(
+        hwnd,
+        "保存(&S)",
+        (save_x, y, btn_w, btn_h),
+        ID_SAVE as usize,
+        true,
+    );
+    let _btn_cancel = create_push_button(
+        hwnd,
+        "キャンセル",
+        (cancel_x, y, btn_w, btn_h),
+        ID_CANCEL as usize,
+        false,
+    );
+
+    unsafe {
+        st.last_snapshot = capture_raw_input(st);
+        st.suppress_history = false;
+        SetFocus(st.hwnd_last);
+    }
+}
+
+unsafe fn handle_contact_save(hwnd: HWND, st: &mut ContactDialogState) {
+    let raw = unsafe { capture_raw_input(st) };
+    match validate_contact_fields(&raw) {
+        Ok(valid) => {
+            st.result = Some(valid);
+            st.done.set(true);
+        }
+        Err(err) => {
+            show_error(hwnd, "入力エラー", &err.to_string());
+            let target = match err {
+                ValidationError::EmptyLastName => st.hwnd_last,
+                ValidationError::InvalidEmail => st.hwnd_email,
+            };
+            unsafe {
+                SetFocus(target);
+                SendMessageW(target, EM_SETSEL, 0, -1);
+            }
+        }
+    }
+}
+
+unsafe fn handle_contact_command(hwnd: HWND, st: &mut ContactDialogState, id: u16, code: u32) {
+    if id == ID_UNDO {
+        let current = unsafe { capture_raw_input(st) };
+        if let Some((_, prev)) = st.history.commit_undo(current) {
+            unsafe { apply_raw_input(st, &prev) };
+            uia::announce(hwnd, "入力を元に戻しました。");
+        } else {
+            uia::announce(hwnd, "元に戻す入力履歴がありません。");
+        }
+        return;
+    }
+    if id == ID_REDO {
+        let current = unsafe { capture_raw_input(st) };
+        if let Some((_, next)) = st.history.commit_redo(current) {
+            unsafe { apply_raw_input(st, &next) };
+            uia::announce(hwnd, "入力をやり直しました。");
+        } else {
+            uia::announce(hwnd, "やり直す入力履歴がありません。");
+        }
+        return;
+    }
+    if (id as usize >= IDC_CAT && id as usize <= IDC_MEMO)
+        && (code == EN_CHANGE || code == CBN_SELCHANGE || code == CBN_EDITCHANGE)
+    {
+        if !st.suppress_history {
+            let pref_override = if id as usize == IDC_PREF && code == CBN_SELCHANGE {
+                unsafe { get_combobox_selected_text(st.hwnd_pref) }
+            } else {
+                None
+            };
+            let current = unsafe { capture_raw_input_with_pref(st, pref_override) };
+            if current != st.last_snapshot {
+                let prev = core::mem::replace(&mut st.last_snapshot, current);
+                st.history.push("入力変更", prev);
+            }
+        }
+        return;
+    }
+    if id == ID_SAVE && code == BN_CLICKED {
+        unsafe { handle_contact_save(hwnd, st) };
+    } else if id == ID_CANCEL && code == BN_CLICKED {
+        st.done.set(true);
+    }
+}
+
 unsafe extern "system" fn contact_wnd_proc(
     hwnd: HWND,
     msg: u32,
@@ -258,231 +546,10 @@ unsafe extern "system" fn contact_wnd_proc(
         }
         match msg {
             WM_CREATE => {
-                let cs = &*(l_param
-                    as *const windows_sys::Win32::UI::WindowsAndMessaging::CREATESTRUCTW);
-                SetWindowLongPtrW(hwnd, GWLP_USERDATA, cs.lpCreateParams as isize);
-                let Some(st_ptr) = get_modal_data::<ContactDialogState>(hwnd) else {
+                let Some(st_ptr) = init_modal_data::<ContactDialogState>(hwnd, l_param) else {
                     return -1;
                 };
-                let st = &mut *st_ptr;
-                let dpi = get_window_dpi(hwnd);
-                let font = get_paint_theme().font;
-
-                let lay = FieldLayout {
-                    margin: scale_dpi(16, dpi),
-                    label_w: scale_dpi(148, dpi),
-                    field_x: scale_dpi(16, dpi) + scale_dpi(148, dpi) + scale_dpi(8, dpi),
-                    field_w: scale_dpi(310, dpi),
-                    ctrl_h: scale_dpi(24, dpi),
-                    row_h: scale_dpi(30, dpi),
-                    font,
-                };
-                let mut y = lay.margin;
-
-                // 1. カテゴリー（CBS_DROPDOWNLIST）
-                let l_cat = create_label(
-                    hwnd,
-                    "カテゴリー(&C):",
-                    (lay.margin, y, lay.label_w, lay.ctrl_h),
-                    201,
-                );
-                send_set_font(l_cat, font);
-                st.hwnd_cat = create_combobox(
-                    hwnd,
-                    (lay.field_x, y, lay.field_w, scale_dpi(200, dpi)),
-                    IDC_CAT,
-                    false,
-                );
-                let mut sel_idx = 0usize;
-                for (i, cat) in st.categories.iter().enumerate() {
-                    with_wide(&cat.name, |p| {
-                        SendMessageW(st.hwnd_cat, CB_ADDSTRING, 0, p as LPARAM);
-                    });
-                    if cat.id == st.initial.category_id {
-                        sel_idx = i;
-                    }
-                }
-                SendMessageW(st.hwnd_cat, CB_SETCURSEL, sel_idx, 0);
-                y += lay.row_h;
-
-                // 2〜8. 名前・フリガナ・連絡先・郵便番号
-                st.hwnd_last = lay.add_text_field(
-                    hwnd,
-                    &mut y,
-                    TextFieldSpec {
-                        label_id: 202,
-                        label_text: "姓(&L) [必須]:",
-                        edit_id: IDC_LAST,
-                        initial: &st.initial.last_name,
-                        cue_banner: None,
-                    },
-                );
-                st.hwnd_first = lay.add_text_field(
-                    hwnd,
-                    &mut y,
-                    TextFieldSpec {
-                        label_id: 203,
-                        label_text: "名(&F):",
-                        edit_id: IDC_FIRST,
-                        initial: &st.initial.first_name,
-                        cue_banner: None,
-                    },
-                );
-                st.hwnd_kana_last = lay.add_text_field(
-                    hwnd,
-                    &mut y,
-                    TextFieldSpec {
-                        label_id: 204,
-                        label_text: "セイ(&K):",
-                        edit_id: IDC_KANA_LAST,
-                        initial: &st.initial.last_name_kana,
-                        cue_banner: Some("例: ヤマダ"),
-                    },
-                );
-                st.hwnd_kana_first = lay.add_text_field(
-                    hwnd,
-                    &mut y,
-                    TextFieldSpec {
-                        label_id: 205,
-                        label_text: "メイ(&M):",
-                        edit_id: IDC_KANA_FIRST,
-                        initial: &st.initial.first_name_kana,
-                        cue_banner: Some("例: タロウ"),
-                    },
-                );
-                st.hwnd_email = lay.add_text_field(
-                    hwnd,
-                    &mut y,
-                    TextFieldSpec {
-                        label_id: 206,
-                        label_text: "メールアドレス(&E):",
-                        edit_id: IDC_EMAIL,
-                        initial: &st.initial.email,
-                        cue_banner: Some("例: example@example.com"),
-                    },
-                );
-                st.hwnd_phone = lay.add_text_field(
-                    hwnd,
-                    &mut y,
-                    TextFieldSpec {
-                        label_id: 207,
-                        label_text: "電話番号(&T):",
-                        edit_id: IDC_PHONE,
-                        initial: &st.initial.phone,
-                        cue_banner: Some("例: 090-1234-5678"),
-                    },
-                );
-                st.hwnd_postal = lay.add_text_field(
-                    hwnd,
-                    &mut y,
-                    TextFieldSpec {
-                        label_id: 208,
-                        label_text: "郵便番号(&Z):",
-                        edit_id: IDC_POSTAL,
-                        initial: &st.initial.postal_code,
-                        cue_banner: Some("例: 123-4567"),
-                    },
-                );
-
-                // 9. 都道府県（CBS_DROPDOWN・47候補＋手入力可）
-                let l_pref = create_label(
-                    hwnd,
-                    "都道府県(&P):",
-                    (lay.margin, y, lay.label_w, lay.ctrl_h),
-                    209,
-                );
-                send_set_font(l_pref, font);
-                st.hwnd_pref = create_combobox(
-                    hwnd,
-                    (lay.field_x, y, lay.field_w, scale_dpi(240, dpi)),
-                    IDC_PREF,
-                    true,
-                );
-                with_wide("", |p| {
-                    SendMessageW(st.hwnd_pref, CB_ADDSTRING, 0, p as LPARAM);
-                });
-                for pref in PREFECTURES {
-                    with_wide(pref, |p| {
-                        SendMessageW(st.hwnd_pref, CB_ADDSTRING, 0, p as LPARAM);
-                    });
-                }
-                set_window_text(st.hwnd_pref, &st.initial.prefecture);
-                y += lay.row_h;
-
-                // 10〜12. 市区町村・番地・建物名
-                st.hwnd_city = lay.add_text_field(
-                    hwnd,
-                    &mut y,
-                    TextFieldSpec {
-                        label_id: 210,
-                        label_text: "市区町村(&I):",
-                        edit_id: IDC_CITY,
-                        initial: &st.initial.city,
-                        cue_banner: None,
-                    },
-                );
-                st.hwnd_street = lay.add_text_field(
-                    hwnd,
-                    &mut y,
-                    TextFieldSpec {
-                        label_id: 211,
-                        label_text: "番地(&R):",
-                        edit_id: IDC_STREET,
-                        initial: &st.initial.street,
-                        cue_banner: None,
-                    },
-                );
-                st.hwnd_building = lay.add_text_field(
-                    hwnd,
-                    &mut y,
-                    TextFieldSpec {
-                        label_id: 212,
-                        label_text: "建物名(&B):",
-                        edit_id: IDC_BUILDING,
-                        initial: &st.initial.building,
-                        cue_banner: None,
-                    },
-                );
-                st.hwnd_memo = lay.add_text_field(
-                    hwnd,
-                    &mut y,
-                    TextFieldSpec {
-                        label_id: 213,
-                        label_text: "メモ(&N):",
-                        edit_id: IDC_MEMO,
-                        initial: &st.initial.memo,
-                        cue_banner: Some(
-                            "例: 紹介者・勤務先・備考など（vCard/QRには含まれません）",
-                        ),
-                    },
-                );
-                y += scale_dpi(10, dpi);
-
-                // ボタン
-                let btn_w = scale_dpi(108, dpi);
-                let btn_h = scale_dpi(30, dpi);
-                let right_edge = lay.field_x + lay.field_w;
-                let cancel_x = right_edge - btn_w;
-                let save_x = cancel_x - scale_dpi(10, dpi) - btn_w;
-
-                let _btn_save = create_push_button(
-                    hwnd,
-                    "保存(&S)",
-                    (save_x, y, btn_w, btn_h),
-                    ID_SAVE as usize,
-                    true,
-                );
-                let _btn_cancel = create_push_button(
-                    hwnd,
-                    "キャンセル",
-                    (cancel_x, y, btn_w, btn_h),
-                    ID_CANCEL as usize,
-                    false,
-                );
-
-                st.last_snapshot = capture_raw_input(st);
-                st.suppress_history = false;
-                SetFocus(st.hwnd_last);
+                init_contact_controls(hwnd, &mut *st_ptr);
                 0
             }
             DM_GETDEFID => ((DC_HASDEFID as usize) << 16 | (ID_SAVE as usize)) as LRESULT,
@@ -492,71 +559,7 @@ unsafe extern "system" fn contact_wnd_proc(
                 let Some(st_ptr) = get_modal_data::<ContactDialogState>(hwnd) else {
                     return 0;
                 };
-                if id == ID_UNDO {
-                    let st = &mut *st_ptr;
-                    let current = capture_raw_input(st);
-                    if let Some((_, prev)) = st.history.commit_undo(current) {
-                        apply_raw_input(st, &prev);
-                        uia::announce(hwnd, "入力を元に戻しました。");
-                    } else {
-                        uia::announce(hwnd, "元に戻す入力履歴がありません。");
-                    }
-                    return 0;
-                }
-                if id == ID_REDO {
-                    let st = &mut *st_ptr;
-                    let current = capture_raw_input(st);
-                    if let Some((_, next)) = st.history.commit_redo(current) {
-                        apply_raw_input(st, &next);
-                        uia::announce(hwnd, "入力をやり直しました。");
-                    } else {
-                        uia::announce(hwnd, "やり直す入力履歴がありません。");
-                    }
-                    return 0;
-                }
-                if (id as usize >= IDC_CAT && id as usize <= IDC_MEMO)
-                    && (code == EN_CHANGE || code == CBN_SELCHANGE || code == CBN_EDITCHANGE)
-                {
-                    let st = &mut *st_ptr;
-                    if !st.suppress_history {
-                        let pref_override = if id as usize == IDC_PREF && code == CBN_SELCHANGE {
-                            get_combobox_selected_text(st.hwnd_pref)
-                        } else {
-                            None
-                        };
-                        let current = capture_raw_input_with_pref(st, pref_override);
-                        if current != st.last_snapshot {
-                            let prev = core::mem::replace(&mut st.last_snapshot, current);
-                            st.history.push("入力変更", prev);
-                        }
-                    }
-                    return 0;
-                }
-                if id == ID_SAVE && code == BN_CLICKED {
-                    let st = &mut *st_ptr;
-                    let raw = capture_raw_input(st);
-                    match validate_contact_fields(&raw) {
-                        Ok(valid) => {
-                            st.result = Some(valid);
-                            st.done.set(true);
-                        }
-                        Err(err) => {
-                            show_error(hwnd, "入力エラー", &err.to_string());
-                            match err {
-                                ValidationError::EmptyLastName => {
-                                    SetFocus(st.hwnd_last);
-                                    SendMessageW(st.hwnd_last, EM_SETSEL, 0, -1);
-                                }
-                                ValidationError::InvalidEmail => {
-                                    SetFocus(st.hwnd_email);
-                                    SendMessageW(st.hwnd_email, EM_SETSEL, 0, -1);
-                                }
-                            }
-                        }
-                    }
-                } else if id == ID_CANCEL && code == BN_CLICKED {
-                    (*st_ptr).done.set(true);
-                }
+                handle_contact_command(hwnd, &mut *st_ptr, id, code);
                 0
             }
             WM_CLOSE => {

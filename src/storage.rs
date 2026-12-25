@@ -153,18 +153,19 @@ pub fn save_contacts_with_password(
             .map_err(|e| StorageError::CorruptedJson(e.to_string()))?,
     );
 
-    let payload: Vec<u8> = match password {
+    let encrypted_payload: Option<Vec<u8>> = match password {
         Some(pw) => {
-            encrypt_bytes(&json_bytes, pw).map_err(|e| StorageError::Crypto(e.to_string()))?
+            Some(encrypt_bytes(&json_bytes, pw).map_err(|e| StorageError::Crypto(e.to_string()))?)
         }
-        None => json_bytes.to_vec(),
+        None => None,
     };
+    let payload: &[u8] = encrypted_payload.as_deref().unwrap_or(&json_bytes);
 
     let tmp_path = append_ext(path, ".tmp");
     let bak_path = append_ext(path, ".bak");
     let bak_tmp_path = append_ext(&bak_path, ".tmp");
 
-    write_and_sync(&tmp_path, &payload)?;
+    write_and_sync(&tmp_path, payload)?;
 
     if !purge_plaintext_backup && path.exists() {
         let copy_res = (|| -> Result<(), std::io::Error> {

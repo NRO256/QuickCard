@@ -2,14 +2,12 @@
 
 use std::cell::Cell;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::ptr::{null, null_mut};
+use std::ptr::null_mut;
 
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
-use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::SetFocus;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    BS_AUTORADIOBUTTON, CreateWindowExW, MessageBoxW, SendMessageW, SetWindowLongPtrW, WM_CLOSE,
-    WM_COMMAND, WM_CREATE, WS_CHILD, WS_CLIPSIBLINGS, WS_GROUP, WS_TABSTOP, WS_VISIBLE,
+    MessageBoxW, SendMessageW, WM_CLOSE, WM_COMMAND, WM_CREATE, WS_GROUP,
 };
 
 use quickcard::export::mailing_list::{
@@ -19,13 +17,14 @@ use quickcard::model::{Contact, MailingListFormat, today_yyyymmdd_local};
 
 use super::super::ffi_ext::*;
 use super::super::helpers::{
-    copy_text_to_clipboard, create_checkbox, create_push_button, create_static, get_window_dpi,
-    save_file_dialog, scale_dpi, send_set_font, show_error, with_wide,
+    copy_text_to_clipboard, create_checkbox, create_push_button, create_radio_button,
+    create_static, get_window_dpi, save_file_dialog, scale_dpi, send_set_font, show_error,
+    with_wide,
 };
-use super::super::theme::{apply_standard_control_theme, get_paint_theme};
+use super::super::theme::get_paint_theme;
 use super::modal::{
     ModalLoopConfig, create_modal_window, default_modal_def_proc, get_modal_data,
-    handle_modal_theme_message, register_modal_class, run_modal_loop,
+    handle_modal_theme_message, init_modal_data, register_modal_class, run_modal_loop,
 };
 
 const CLASS_NAME: &str = "QuickCardMailingListDlg";
@@ -166,6 +165,104 @@ fn execute_output(hwnd: HWND, st: &mut MailingListState<'_>, to_clipboard: bool)
     }
 }
 
+unsafe fn init_ml_controls(hwnd: HWND, st: &mut MailingListState<'_>) {
+    let dpi = get_window_dpi(hwnd);
+    let font = get_paint_theme().font;
+    let m = scale_dpi(16, dpi);
+    let w = scale_dpi(400, dpi);
+
+    let empty_cnt = st
+        .contacts
+        .iter()
+        .filter(|c| c.email.trim().is_empty())
+        .count();
+    let mut sum_lines = vec![format!(
+        "対象: チェック済み {} 件（うちメールアドレス空欄: {empty_cnt} 件）",
+        st.contacts.len()
+    )];
+    if st.hidden_checked > 0 {
+        sum_lines.push(format!(
+            "※表示外のチェック済み項目が {} 件含まれます。",
+            st.hidden_checked
+        ));
+    }
+    let lbl_sum = create_static(
+        hwnd,
+        &sum_lines.join("\r\n"),
+        (m, m, w, scale_dpi(40, dpi)),
+        810,
+    );
+    send_set_font(lbl_sum, font);
+
+    let y0 = m + scale_dpi(48, dpi);
+    st.hwnd_comma = create_radio_button(
+        hwnd,
+        "名前, メールアドレス,（1行1件・末尾カンマ）(&1)",
+        (m, y0, w, scale_dpi(24, dpi)),
+        IDC_FMT_COMMA as usize,
+        true,
+        st.format == MailingListFormat::NameCommaEmail,
+    );
+    st.hwnd_angle = create_radio_button(
+        hwnd,
+        "名前 <メールアドレス>,（メーラー貼り付け用）(&2)",
+        (m, y0 + scale_dpi(28, dpi), w, scale_dpi(24, dpi)),
+        IDC_FMT_ANGLE as usize,
+        false,
+        st.format == MailingListFormat::NameAngleEmail,
+    );
+
+    st.hwnd_bom = create_checkbox(
+        hwnd,
+        "UTF-8（BOM 付き）で保存する(&B)",
+        (m, y0 + scale_dpi(66, dpi), w, scale_dpi(24, dpi)),
+        IDC_BOM as usize,
+        WS_GROUP,
+        st.utf8_bom,
+    );
+
+    let by = y0 + scale_dpi(104, dpi);
+    let bw_save = scale_dpi(134, dpi);
+    let bw_copy = scale_dpi(158, dpi);
+    let bw_close = scale_dpi(88, dpi);
+
+    let btn_save = create_push_button(
+        hwnd,
+        "ファイルに保存(&S)...",
+        (m, by, bw_save, scale_dpi(30, dpi)),
+        ID_SAVE as usize,
+        true,
+    );
+    let _btn_copy = create_push_button(
+        hwnd,
+        "クリップボードにコピー(&C)",
+        (
+            m + bw_save + scale_dpi(10, dpi),
+            by,
+            bw_copy,
+            scale_dpi(30, dpi),
+        ),
+        ID_COPY as usize,
+        false,
+    );
+    let _btn_close = create_push_button(
+        hwnd,
+        "閉じる",
+        (
+            m + bw_save + bw_copy + scale_dpi(20, dpi),
+            by,
+            bw_close,
+            scale_dpi(30, dpi),
+        ),
+        ID_CLOSE as usize,
+        false,
+    );
+
+    unsafe {
+        SetFocus(btn_save);
+    }
+}
+
 unsafe extern "system" fn ml_wnd_proc(
     hwnd: HWND,
     msg: u32,
@@ -178,155 +275,10 @@ unsafe extern "system" fn ml_wnd_proc(
         }
         match msg {
             WM_CREATE => {
-                let cs = &*(l_param
-                    as *const windows_sys::Win32::UI::WindowsAndMessaging::CREATESTRUCTW);
-                SetWindowLongPtrW(hwnd, GWLP_USERDATA, cs.lpCreateParams as isize);
-                let Some(st_ptr) = get_modal_data::<MailingListState<'_>>(hwnd) else {
+                let Some(st_ptr) = init_modal_data::<MailingListState<'_>>(hwnd, l_param) else {
                     return -1;
                 };
-                let st = &mut *st_ptr;
-                let dpi = get_window_dpi(hwnd);
-                let font = get_paint_theme().font;
-                let m = scale_dpi(16, dpi);
-                let w = scale_dpi(400, dpi);
-
-                let empty_cnt = st
-                    .contacts
-                    .iter()
-                    .filter(|c| c.email.trim().is_empty())
-                    .count();
-                let mut sum_lines = vec![format!(
-                    "対象: チェック済み {} 件（うちメールアドレス空欄: {empty_cnt} 件）",
-                    st.contacts.len()
-                )];
-                if st.hidden_checked > 0 {
-                    sum_lines.push(format!(
-                        "※表示外のチェック済み項目が {} 件含まれます。",
-                        st.hidden_checked
-                    ));
-                }
-                let lbl_sum = create_static(
-                    hwnd,
-                    &sum_lines.join("\r\n"),
-                    (m, m, w, scale_dpi(40, dpi)),
-                    810,
-                );
-                send_set_font(lbl_sum, font);
-
-                let y0 = m + scale_dpi(48, dpi);
-                st.hwnd_comma = with_wide("BUTTON", |cls| {
-                    with_wide(
-                        "名前, メールアドレス,（1行1件・末尾カンマ）(&1)",
-                        |t| {
-                            CreateWindowExW(
-                                0,
-                                cls,
-                                t,
-                                WS_CHILD
-                                    | WS_VISIBLE
-                                    | WS_TABSTOP
-                                    | WS_CLIPSIBLINGS
-                                    | WS_GROUP
-                                    | BS_AUTORADIOBUTTON as u32,
-                                m,
-                                y0,
-                                w,
-                                scale_dpi(24, dpi),
-                                hwnd,
-                                IDC_FMT_COMMA as _,
-                                GetModuleHandleW(null()),
-                                null(),
-                            )
-                        },
-                    )
-                });
-                send_set_font(st.hwnd_comma, font);
-                apply_standard_control_theme(st.hwnd_comma, true);
-
-                st.hwnd_angle = with_wide("BUTTON", |cls| {
-                    with_wide(
-                        "名前 <メールアドレス>,（メーラー貼り付け用）(&2)",
-                        |t| {
-                            CreateWindowExW(
-                                0,
-                                cls,
-                                t,
-                                WS_CHILD
-                                    | WS_VISIBLE
-                                    | WS_TABSTOP
-                                    | WS_CLIPSIBLINGS
-                                    | BS_AUTORADIOBUTTON as u32,
-                                m,
-                                y0 + scale_dpi(28, dpi),
-                                w,
-                                scale_dpi(24, dpi),
-                                hwnd,
-                                IDC_FMT_ANGLE as _,
-                                GetModuleHandleW(null()),
-                                null(),
-                            )
-                        },
-                    )
-                });
-                send_set_font(st.hwnd_angle, font);
-                apply_standard_control_theme(st.hwnd_angle, true);
-
-                match st.format {
-                    MailingListFormat::NameCommaEmail => {
-                        SendMessageW(st.hwnd_comma, BM_SETCHECK, BST_CHECKED, 0);
-                    }
-                    MailingListFormat::NameAngleEmail => {
-                        SendMessageW(st.hwnd_angle, BM_SETCHECK, BST_CHECKED, 0);
-                    }
-                }
-
-                st.hwnd_bom = create_checkbox(
-                    hwnd,
-                    "UTF-8（BOM 付き）で保存する(&B)",
-                    (m, y0 + scale_dpi(66, dpi), w, scale_dpi(24, dpi)),
-                    IDC_BOM as usize,
-                    WS_GROUP,
-                    st.utf8_bom,
-                );
-
-                let by = y0 + scale_dpi(104, dpi);
-                let bw_save = scale_dpi(134, dpi);
-                let bw_copy = scale_dpi(158, dpi);
-                let bw_close = scale_dpi(88, dpi);
-
-                let btn_save = create_push_button(
-                    hwnd,
-                    "ファイルに保存(&S)...",
-                    (m, by, bw_save, scale_dpi(30, dpi)),
-                    ID_SAVE as usize,
-                    true,
-                );
-                let _btn_copy = create_push_button(
-                    hwnd,
-                    "クリップボードにコピー(&C)",
-                    (
-                        m + bw_save + scale_dpi(10, dpi),
-                        by,
-                        bw_copy,
-                        scale_dpi(30, dpi),
-                    ),
-                    ID_COPY as usize,
-                    false,
-                );
-                let _btn_close = create_push_button(
-                    hwnd,
-                    "閉じる",
-                    (
-                        m + bw_save + bw_copy + scale_dpi(20, dpi),
-                        by,
-                        bw_close,
-                        scale_dpi(30, dpi),
-                    ),
-                    ID_CLOSE as usize,
-                    false,
-                );
-
-                SetFocus(btn_save);
+                init_ml_controls(hwnd, &mut *st_ptr);
                 0
             }
             DM_GETDEFID => ((DC_HASDEFID as usize) << 16 | (ID_SAVE as usize)) as LRESULT,

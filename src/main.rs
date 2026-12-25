@@ -10,7 +10,6 @@ use std::path::{Path, PathBuf};
 use std::ptr::null_mut;
 
 use windows_sys::Win32::Graphics::Gdi::DeleteObject;
-use windows_sys::Win32::UI::HiDpi::GetDpiForSystem;
 
 use quickcard::config::{CONFIG_FILE_NAME, load_config};
 use quickcard::crypto::EncryptionPassword;
@@ -24,7 +23,7 @@ use quickcard::storage::{
 
 use instance::{SingleInstanceGuard, main_window_class_name};
 use ui::dialogs::password::{UnlockOutcome, show_unlock_dialog};
-use ui::helpers::{show_error, show_warning};
+use ui::helpers::{get_system_dpi, show_error, show_warning};
 use ui::state::{APP_NAME, AppState};
 use ui::theme::{clear_paint_theme_and_destroy, create_ui_font, rebuild_paint_theme};
 use ui::window::run_main_window;
@@ -58,10 +57,7 @@ fn load_startup_book(contacts_path: &Path) -> Option<(AddressBook, Option<Encryp
             Err(e) => show_fatal_load_error_and_exit(&e.to_string()),
         },
         ContactsFileKind::Encrypted => {
-            let sys_dpi = unsafe {
-                let d = GetDpiForSystem();
-                if d == 0 { 96 } else { d }
-            };
+            let sys_dpi = get_system_dpi();
             let font = create_ui_font(sys_dpi);
             let _ = rebuild_paint_theme(font, sys_dpi);
             let outcome = show_unlock_dialog(contacts_path);

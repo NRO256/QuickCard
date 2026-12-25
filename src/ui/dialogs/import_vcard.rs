@@ -6,9 +6,7 @@ use std::ptr::null_mut;
 
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::SetFocus;
-use windows_sys::Win32::UI::WindowsAndMessaging::{
-    SendMessageW, SetWindowLongPtrW, WM_CLOSE, WM_COMMAND, WM_CREATE,
-};
+use windows_sys::Win32::UI::WindowsAndMessaging::{SendMessageW, WM_CLOSE, WM_COMMAND, WM_CREATE};
 
 use quickcard::model::{Category, UNCATEGORIZED_ID};
 
@@ -20,7 +18,7 @@ use super::super::helpers::{
 use super::super::theme::get_paint_theme;
 use super::modal::{
     ModalLoopConfig, create_modal_window, default_modal_def_proc, get_modal_data,
-    handle_modal_theme_message, register_modal_class, run_modal_loop,
+    handle_modal_theme_message, init_modal_data, register_modal_class, run_modal_loop,
 };
 
 const CLASS_NAME: &str = "QuickCardVCardImportDlg";
@@ -103,10 +101,7 @@ unsafe extern "system" fn import_wnd_proc(
         }
         match msg {
             WM_CREATE => {
-                let cs = &*(l_param
-                    as *const windows_sys::Win32::UI::WindowsAndMessaging::CREATESTRUCTW);
-                SetWindowLongPtrW(hwnd, GWLP_USERDATA, cs.lpCreateParams as isize);
-                let Some(st_ptr) = get_modal_data::<ImportDialogState>(hwnd) else {
+                let Some(st_ptr) = init_modal_data::<ImportDialogState>(hwnd, l_param) else {
                     return -1;
                 };
                 let st = &mut *st_ptr;

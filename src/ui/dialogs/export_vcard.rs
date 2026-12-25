@@ -5,9 +5,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, SetFocus};
-use windows_sys::Win32::UI::WindowsAndMessaging::{
-    SetWindowLongPtrW, WM_CLOSE, WM_COMMAND, WM_CREATE,
-};
+use windows_sys::Win32::UI::WindowsAndMessaging::{WM_CLOSE, WM_COMMAND, WM_CREATE};
 
 use super::super::ffi_ext::*;
 use super::super::helpers::{
@@ -17,7 +15,7 @@ use super::super::helpers::{
 use super::super::theme::get_paint_theme;
 use super::modal::{
     ModalLoopConfig, create_modal_window, default_modal_def_proc, get_modal_data,
-    handle_modal_theme_message, register_modal_class, run_modal_loop,
+    handle_modal_theme_message, init_modal_data, register_modal_class, run_modal_loop,
 };
 
 const CLASS_NAME: &str = "QuickCardVCardTargetDlg";
@@ -52,10 +50,7 @@ unsafe extern "system" fn target_wnd_proc(
         }
         match msg {
             WM_CREATE => {
-                let cs = &*(l_param
-                    as *const windows_sys::Win32::UI::WindowsAndMessaging::CREATESTRUCTW);
-                SetWindowLongPtrW(hwnd, GWLP_USERDATA, cs.lpCreateParams as isize);
-                let Some(st_ptr) = get_modal_data::<TargetState>(hwnd) else {
+                let Some(st_ptr) = init_modal_data::<TargetState>(hwnd, l_param) else {
                     return -1;
                 };
                 let st = &*st_ptr;

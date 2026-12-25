@@ -14,12 +14,12 @@ use windows_sys::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock};
 use windows_sys::Win32::UI::Controls::Dialogs::{
     GetOpenFileNameW, GetSaveFileNameW, OPENFILENAMEW,
 };
-use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
+use windows_sys::Win32::UI::HiDpi::{GetDpiForSystem, GetDpiForWindow};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    BS_AUTOCHECKBOX, BS_DEFPUSHBUTTON, CBS_AUTOHSCROLL, CBS_DROPDOWN, CBS_DROPDOWNLIST,
-    CreateWindowExW, ES_AUTOHSCROLL, GetWindowTextLengthW, GetWindowTextW, MB_ICONERROR,
-    MB_ICONINFORMATION, MB_ICONWARNING, MB_OK, MessageBoxW, SendMessageW, SetWindowTextW, WS_CHILD,
-    WS_CLIPSIBLINGS, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
+    BS_AUTOCHECKBOX, BS_AUTORADIOBUTTON, BS_DEFPUSHBUTTON, CBS_AUTOHSCROLL, CBS_DROPDOWN,
+    CBS_DROPDOWNLIST, CreateWindowExW, ES_AUTOHSCROLL, GetWindowTextLengthW, GetWindowTextW,
+    MB_ICONERROR, MB_ICONINFORMATION, MB_ICONWARNING, MB_OK, MessageBoxW, SendMessageW,
+    SetWindowTextW, WS_CHILD, WS_CLIPSIBLINGS, WS_GROUP, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
 };
 
 use super::ffi_ext::{
@@ -46,6 +46,11 @@ pub(crate) fn scale_dpi(px_at_96: i32, dpi: u32) -> i32 {
 pub(crate) fn unscale_dpi(physical_px: i32, dpi: u32) -> i32 {
     let safe_dpi = if dpi == 0 { 96 } else { dpi } as i64;
     (((physical_px as i64) * 96 + (safe_dpi / 2)) / safe_dpi) as i32
+}
+
+pub(crate) fn get_system_dpi() -> u32 {
+    let dpi = unsafe { GetDpiForSystem() };
+    if dpi == 0 { 96 } else { dpi }
 }
 
 pub(crate) fn get_window_dpi(hwnd: HWND) -> u32 {
@@ -514,6 +519,50 @@ pub(crate) fn create_checkbox(
                     | WS_CLIPSIBLINGS
                     | extra_style
                     | BS_AUTOCHECKBOX as u32,
+                x,
+                y,
+                w,
+                h,
+                parent,
+                id as _,
+                GetModuleHandleW(null()),
+                null(),
+            )
+        })
+    });
+    send_set_font(hwnd, get_paint_theme().font);
+    apply_standard_control_theme(hwnd, true);
+    if checked {
+        unsafe {
+            SendMessageW(hwnd, BM_SETCHECK, BST_CHECKED, 0);
+        }
+    }
+    hwnd
+}
+
+/// 標準テーマ・現在フォント適用済みのラジオボタン（`BS_AUTORADIOBUTTON`）を作成する。
+pub(crate) fn create_radio_button(
+    parent: HWND,
+    text: &str,
+    rect: (i32, i32, i32, i32),
+    id: usize,
+    is_group_start: bool,
+    checked: bool,
+) -> HWND {
+    let (x, y, w, h) = rect;
+    let extra = if is_group_start { WS_GROUP } else { 0 };
+    let hwnd = with_wide("BUTTON", |cls| {
+        with_wide(text, |t| unsafe {
+            CreateWindowExW(
+                0,
+                cls,
+                t,
+                WS_CHILD
+                    | WS_VISIBLE
+                    | WS_TABSTOP
+                    | WS_CLIPSIBLINGS
+                    | extra
+                    | BS_AUTORADIOBUTTON as u32,
                 x,
                 y,
                 w,

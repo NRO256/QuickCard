@@ -177,22 +177,25 @@ fn split_two_by_space(s: &str) -> (String, String) {
     (trimmed, String::new())
 }
 
-fn parse_single_card(lines: &[String], report: &mut VCardParseReport) {
-    let mut n_last = String::new();
-    let mut n_first = String::new();
-    let mut fn_val = String::new();
-    let mut org_val = String::new();
-    let mut kana_last = String::new();
-    let mut kana_first = String::new();
-    let mut sound_kana_last = String::new();
-    let mut sound_kana_first = String::new();
-    let mut sort_string = String::new();
-
+#[derive(Default)]
+struct RawCardFields {
+    n_last: String,
+    n_first: String,
+    fn_val: String,
+    org_val: String,
+    kana_last: String,
+    kana_first: String,
+    sound_kana_last: String,
+    sound_kana_first: String,
+    sort_string: String,
     // (優先度スコア, 値)
-    let mut emails: Vec<(u8, String)> = Vec::new();
-    let mut phones: Vec<(u8, String)> = Vec::new();
-    let mut addresses: Vec<(u8, Vec<String>)> = Vec::new();
+    emails: Vec<(u8, String)>,
+    phones: Vec<(u8, String)>,
+    addresses: Vec<(u8, Vec<String>)>,
+}
 
+fn collect_card_fields(lines: &[String]) -> RawCardFields {
+    let mut f = RawCardFields::default();
     for line in lines {
         let Some(prop) = parse_property_line(line) else {
             continue;
@@ -204,13 +207,13 @@ fn parse_single_card(lines: &[String], report: &mut VCardParseReport) {
                         .first()
                         .map(|s| trim_and_sanitize(s))
                         .unwrap_or_default();
-                    let f = parts
+                    let first = parts
                         .get(1)
                         .map(|s| trim_and_sanitize(s))
                         .unwrap_or_default();
-                    if !l.is_empty() || !f.is_empty() {
-                        n_last = l;
-                        n_first = f;
+                    if !l.is_empty() || !first.is_empty() {
+                        f.n_last = l;
+                        f.n_first = first;
                     }
                 }
             }
@@ -218,7 +221,7 @@ fn parse_single_card(lines: &[String], report: &mut VCardParseReport) {
                 if let Some(v) = decode_scalar_value(&prop) {
                     let t = trim_and_sanitize(&v);
                     if !t.is_empty() {
-                        fn_val = t;
+                        f.fn_val = t;
                     }
                 }
             }
@@ -229,8 +232,8 @@ fn parse_single_card(lines: &[String], report: &mut VCardParseReport) {
                         .map(|s| trim_and_sanitize(&s))
                         .filter(|s| !s.is_empty())
                         .collect();
-                    if !joined.is_empty() && org_val.is_empty() {
-                        org_val = joined.join(" ");
+                    if !joined.is_empty() && f.org_val.is_empty() {
+                        f.org_val = joined.join(" ");
                     }
                 }
             }
@@ -238,7 +241,7 @@ fn parse_single_card(lines: &[String], report: &mut VCardParseReport) {
                 if let Some(v) = decode_scalar_value(&prop) {
                     let t = trim_and_sanitize(&v);
                     if !t.is_empty() {
-                        kana_last = t;
+                        f.kana_last = t;
                     }
                 }
             }
@@ -246,7 +249,7 @@ fn parse_single_card(lines: &[String], report: &mut VCardParseReport) {
                 if let Some(v) = decode_scalar_value(&prop) {
                     let t = trim_and_sanitize(&v);
                     if !t.is_empty() {
-                        kana_first = t;
+                        f.kana_first = t;
                     }
                 }
             }
@@ -258,13 +261,13 @@ fn parse_single_card(lines: &[String], report: &mut VCardParseReport) {
                         .first()
                         .map(|s| trim_and_sanitize(s))
                         .unwrap_or_default();
-                    let f = parts
+                    let first = parts
                         .get(1)
                         .map(|s| trim_and_sanitize(s))
                         .unwrap_or_default();
-                    if !l.is_empty() || !f.is_empty() {
-                        sound_kana_last = l;
-                        sound_kana_first = f;
+                    if !l.is_empty() || !first.is_empty() {
+                        f.sound_kana_last = l;
+                        f.sound_kana_first = first;
                     }
                 }
             }
@@ -272,7 +275,7 @@ fn parse_single_card(lines: &[String], report: &mut VCardParseReport) {
                 if let Some(v) = decode_scalar_value(&prop) {
                     let t = trim_and_sanitize(&v);
                     if !t.is_empty() {
-                        sort_string = t;
+                        f.sort_string = t;
                     }
                 }
             }
@@ -281,7 +284,7 @@ fn parse_single_card(lines: &[String], report: &mut VCardParseReport) {
                     let t = trim_and_sanitize(&v);
                     if !t.is_empty() {
                         let prio = prop.pref_rank().unwrap_or(101);
-                        emails.push((prio, t));
+                        f.emails.push((prio, t));
                     }
                 }
             }
@@ -296,7 +299,7 @@ fn parse_single_card(lines: &[String], report: &mut VCardParseReport) {
                         } else {
                             102
                         };
-                        phones.push((prio, t));
+                        f.phones.push((prio, t));
                     }
                 }
             }
@@ -311,110 +314,133 @@ fn parse_single_card(lines: &[String], report: &mut VCardParseReport) {
                         } else {
                             102
                         };
-                        addresses.push((prio, parts));
+                        f.addresses.push((prio, parts));
                     }
                 }
             }
             _ => {}
         }
     }
+    f
+}
 
-    // 姓・名の決定（N → FN → ORG の優先順）
-    let (last_name, first_name) = if !n_last.is_empty() {
-        (n_last, n_first)
-    } else if !n_first.is_empty() {
-        (n_first, String::new())
-    } else if !fn_val.is_empty() {
-        split_two_by_space(&fn_val)
-    } else if !org_val.is_empty() {
-        (org_val, String::new())
+/// 姓・名の決定（N → FN → ORG の優先順）。
+fn resolve_name(f: &RawCardFields) -> Option<(String, String)> {
+    if !f.n_last.is_empty() {
+        Some((f.n_last.clone(), f.n_first.clone()))
+    } else if !f.n_first.is_empty() {
+        Some((f.n_first.clone(), String::new()))
+    } else if !f.fn_val.is_empty() {
+        Some(split_two_by_space(&f.fn_val))
+    } else if !f.org_val.is_empty() {
+        Some((f.org_val.clone(), String::new()))
     } else {
+        None
+    }
+}
+
+/// フリガナの決定（X-PHONETIC-* → SOUND;X-IRMC-N → SORT-STRING）。
+fn resolve_kana(f: &RawCardFields) -> (String, String) {
+    if !f.kana_last.is_empty() || !f.kana_first.is_empty() {
+        (f.kana_last.clone(), f.kana_first.clone())
+    } else if !f.sound_kana_last.is_empty() || !f.sound_kana_first.is_empty() {
+        (f.sound_kana_last.clone(), f.sound_kana_first.clone())
+    } else if !f.sort_string.is_empty() {
+        split_two_by_space(&f.sort_string)
+    } else {
+        (String::new(), String::new())
+    }
+}
+
+/// メールアドレスの決定（優先度順で最初の有効メールを採用、不正メールのみなら空にして警告計上）。
+fn resolve_email(mut emails: Vec<(u8, String)>, report: &mut VCardParseReport) -> String {
+    emails.sort_by_key(|(prio, _)| *prio);
+    let mut saw_invalid_email = false;
+    for (_, candidate) in emails {
+        if is_valid_email_or_empty(&candidate) {
+            return candidate;
+        }
+        saw_invalid_email = true;
+    }
+    if saw_invalid_email {
+        report.invalid_email_cleared += 1;
+    }
+    String::new()
+}
+
+/// 住所の決定（ADR: [0]=私書箱, [1]=拡張住所, [2]=番地, [3]=市区町村, [4]=都道府県, [5]=郵便番号, [6]=国）。
+fn resolve_address(
+    mut addresses: Vec<(u8, Vec<String>)>,
+) -> (String, String, String, String, String) {
+    addresses.sort_by_key(|(prio, _)| *prio);
+    let Some((_, parts)) = addresses.into_iter().next() else {
+        return (
+            String::new(),
+            String::new(),
+            String::new(),
+            String::new(),
+            String::new(),
+        );
+    };
+    let ext = parts
+        .get(1)
+        .map(|s| trim_and_sanitize(s))
+        .unwrap_or_default();
+    let raw_street = parts.get(2).cloned().unwrap_or_default();
+    let city = parts
+        .get(3)
+        .map(|s| trim_and_sanitize(s))
+        .unwrap_or_default();
+    let prefecture = parts
+        .get(4)
+        .map(|s| trim_and_sanitize(s))
+        .unwrap_or_default();
+    let postal_code = parts
+        .get(5)
+        .map(|s| trim_and_sanitize(s))
+        .unwrap_or_default();
+
+    let (street, building) = if !ext.is_empty() {
+        let joined_street = raw_street
+            .split(['\r', '\n'])
+            .map(trim_and_sanitize)
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ");
+        (joined_street, ext)
+    } else if raw_street.contains('\n') {
+        let mut segs = raw_street
+            .split(['\r', '\n'])
+            .map(trim_and_sanitize)
+            .filter(|s| !s.is_empty());
+        let st = segs.next().unwrap_or_default();
+        let bld = segs.collect::<Vec<_>>().join(" ");
+        (st, bld)
+    } else {
+        (trim_and_sanitize(&raw_street), String::new())
+    };
+    (postal_code, prefecture, city, street, building)
+}
+
+fn parse_single_card(lines: &[String], report: &mut VCardParseReport) {
+    let mut fields = collect_card_fields(lines);
+
+    let Some((last_name, first_name)) = resolve_name(&fields) else {
         report.skipped_empty_name += 1;
         return;
     };
+    let (last_name_kana, first_name_kana) = resolve_kana(&fields);
+    let chosen_email = resolve_email(fields.emails, report);
 
-    // フリガナの決定（X-PHONETIC-* → SOUND;X-IRMC-N → SORT-STRING）
-    let (last_name_kana, first_name_kana) = if !kana_last.is_empty() || !kana_first.is_empty() {
-        (kana_last, kana_first)
-    } else if !sound_kana_last.is_empty() || !sound_kana_first.is_empty() {
-        (sound_kana_last, sound_kana_first)
-    } else if !sort_string.is_empty() {
-        split_two_by_space(&sort_string)
-    } else {
-        (String::new(), String::new())
-    };
-
-    // メールアドレスの決定（優先度順で最初の有効メールを採用、不正メールのみなら空にして警告計上）
-    emails.sort_by_key(|(prio, _)| *prio);
-    let mut chosen_email = String::new();
-    let mut saw_invalid_email = false;
-    for (_, candidate) in &emails {
-        if is_valid_email_or_empty(candidate) {
-            chosen_email = candidate.clone();
-            break;
-        } else {
-            saw_invalid_email = true;
-        }
-    }
-    if chosen_email.is_empty() && saw_invalid_email {
-        report.invalid_email_cleared += 1;
-    }
-
-    // 電話番号の決定
-    phones.sort_by_key(|(prio, _)| *prio);
-    let phone = phones
+    fields.phones.sort_by_key(|(prio, _)| *prio);
+    let phone = fields
+        .phones
         .into_iter()
         .next()
         .map(|(_, v)| v)
         .unwrap_or_default();
 
-    // 住所の決定（ADR: [0]=私書箱, [1]=拡張住所, [2]=番地, [3]=市区町村, [4]=都道府県, [5]=郵便番号, [6]=国）
-    addresses.sort_by_key(|(prio, _)| *prio);
-    let (mut postal_code, mut prefecture, mut city, mut street, mut building) = (
-        String::new(),
-        String::new(),
-        String::new(),
-        String::new(),
-        String::new(),
-    );
-    if let Some((_, parts)) = addresses.into_iter().next() {
-        let ext = parts
-            .get(1)
-            .map(|s| trim_and_sanitize(s))
-            .unwrap_or_default();
-        let raw_street = parts.get(2).cloned().unwrap_or_default();
-        city = parts
-            .get(3)
-            .map(|s| trim_and_sanitize(s))
-            .unwrap_or_default();
-        prefecture = parts
-            .get(4)
-            .map(|s| trim_and_sanitize(s))
-            .unwrap_or_default();
-        postal_code = parts
-            .get(5)
-            .map(|s| trim_and_sanitize(s))
-            .unwrap_or_default();
-
-        if !ext.is_empty() {
-            street = raw_street
-                .split(['\r', '\n'])
-                .map(trim_and_sanitize)
-                .filter(|s| !s.is_empty())
-                .collect::<Vec<_>>()
-                .join(" ");
-            building = ext;
-        } else if raw_street.contains('\n') {
-            let mut segs = raw_street
-                .split(['\r', '\n'])
-                .map(trim_and_sanitize)
-                .filter(|s| !s.is_empty());
-            street = segs.next().unwrap_or_default();
-            building = segs.collect::<Vec<_>>().join(" ");
-        } else {
-            street = trim_and_sanitize(&raw_street);
-        }
-    }
+    let (postal_code, prefecture, city, street, building) = resolve_address(fields.addresses);
 
     report.entries.push(ImportedContactDraft {
         last_name,

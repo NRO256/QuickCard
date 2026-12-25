@@ -19,12 +19,13 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     VK_RETURN, VK_SHIFT, VK_TAB,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GWL_STYLE, GetClassNameW,
-    GetClientRect, GetDlgCtrlID, GetMessageW, GetNextDlgTabItem, GetParent, GetWindowLongPtrW,
-    GetWindowRect, IsChild, IsDialogMessageW, MSG, PostQuitMessage, RegisterClassExW, SendMessageW,
-    SetForegroundWindow, SetWindowLongPtrW, ShowWindow, TranslateMessage, WM_CTLCOLORBTN,
-    WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC, WM_ERASEBKGND, WM_KEYDOWN, WNDCLASSEXW,
-    WS_CAPTION, WS_CLIPCHILDREN, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
+    CREATESTRUCTW, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GWL_STYLE,
+    GetClassNameW, GetClientRect, GetDlgCtrlID, GetMessageW, GetNextDlgTabItem, GetParent,
+    GetWindowLongPtrW, GetWindowRect, IsChild, IsDialogMessageW, MSG, PostQuitMessage,
+    RegisterClassExW, SendMessageW, SetForegroundWindow, SetWindowLongPtrW, ShowWindow,
+    TranslateMessage, WM_CTLCOLORBTN, WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC,
+    WM_ERASEBKGND, WM_KEYDOWN, WNDCLASSEXW, WS_CAPTION, WS_CLIPCHILDREN, WS_POPUP, WS_SYSMENU,
+    WS_THICKFRAME,
 };
 
 use super::super::ffi_ext::*;
@@ -467,6 +468,18 @@ fn focused_push_button_id(dlg: HWND) -> Option<u16> {
         Some(id as u16)
     } else {
         None
+    }
+}
+
+/// `WM_CREATE` の `l_param`（`CREATESTRUCTW`）から状態ポインタを `GWLP_USERDATA` に登録し返す。
+pub(crate) unsafe fn init_modal_data<T>(hwnd: HWND, l_param: LPARAM) -> Option<*mut T> {
+    if l_param == 0 {
+        return None;
+    }
+    let cs = unsafe { &*(l_param as *const CREATESTRUCTW) };
+    unsafe {
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, cs.lpCreateParams as isize);
+        get_modal_data::<T>(hwnd)
     }
 }
 

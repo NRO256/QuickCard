@@ -18,8 +18,8 @@ use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::SetFocus;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, ES_AUTOVSCROLL, ES_MULTILINE, ES_READONLY, GetClientRect, MINMAXINFO,
-    MoveWindow, SendMessageW, SetWindowLongPtrW, WM_CLOSE, WM_COMMAND, WM_CREATE, WM_GETMINMAXINFO,
-    WM_PAINT, WM_SIZE, WS_CHILD, WS_CLIPSIBLINGS, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
+    MoveWindow, SendMessageW, WM_CLOSE, WM_COMMAND, WM_CREATE, WM_GETMINMAXINFO, WM_PAINT, WM_SIZE,
+    WS_CHILD, WS_CLIPSIBLINGS, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
 };
 
 use quickcard::model::{Contact, QrEccLevel};
@@ -36,7 +36,7 @@ use super::super::theme::{apply_standard_control_theme, get_paint_theme};
 use super::super::uia;
 use super::modal::{
     ModalLoopConfig, create_modal_window, default_modal_def_proc, get_modal_data,
-    handle_modal_theme_message, register_modal_class, run_modal_loop,
+    handle_modal_theme_message, init_modal_data, register_modal_class, run_modal_loop,
 };
 
 const CLASS_NAME: &str = "QuickCardQrDlg";
@@ -288,10 +288,7 @@ unsafe extern "system" fn qr_wnd_proc(
         }
         match msg {
             WM_CREATE => {
-                let cs = &*(l_param
-                    as *const windows_sys::Win32::UI::WindowsAndMessaging::CREATESTRUCTW);
-                SetWindowLongPtrW(hwnd, GWLP_USERDATA, cs.lpCreateParams as isize);
-                let Some(st_ptr) = get_modal_data::<QrDialogState<'_>>(hwnd) else {
+                let Some(st_ptr) = init_modal_data::<QrDialogState<'_>>(hwnd, l_param) else {
                     return -1;
                 };
                 let st = &mut *st_ptr;

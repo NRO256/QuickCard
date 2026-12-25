@@ -8,8 +8,8 @@ use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, GetFocus, SetFocus};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, LBS_NOTIFY, SendMessageW, SetWindowLongPtrW, WM_CLOSE, WM_COMMAND, WM_CREATE,
-    WS_CHILD, WS_CLIPSIBLINGS, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
+    CreateWindowExW, LBS_NOTIFY, SendMessageW, WM_CLOSE, WM_COMMAND, WM_CREATE, WS_CHILD,
+    WS_CLIPSIBLINGS, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
 };
 
 use quickcard::model::{Category, Contact, UNCATEGORIZED_ID, new_uuid_v4};
@@ -25,7 +25,7 @@ use super::super::theme::{apply_standard_control_theme, get_paint_theme};
 use super::super::uia;
 use super::modal::{
     ModalLoopConfig, create_modal_window, default_modal_def_proc, get_modal_data,
-    handle_modal_theme_message, register_modal_class, run_modal_loop,
+    handle_modal_theme_message, init_modal_data, register_modal_class, run_modal_loop,
 };
 
 const CAT_MGR_CLASS: &str = "QuickCardCatMgrDlg";
@@ -126,6 +126,264 @@ fn sync_cat_buttons(st: &CatMgrState) {
     safe_enable(st.hwnd_btn_down, can_down, st.hwnd_list);
 }
 
+unsafe fn init_cat_mgr_controls(hwnd: HWND, st: &mut CatMgrState) {
+    let dpi = get_window_dpi(hwnd);
+    let font = get_paint_theme().font;
+    let m = scale_dpi(16, dpi);
+    let list_w = scale_dpi(260, dpi);
+    let list_h = scale_dpi(210, dpi);
+
+    let lbl_list = create_label(
+        hwnd,
+        "カテゴリー一覧(&L):",
+        (m, m, list_w, scale_dpi(20, dpi)),
+        501,
+    );
+    send_set_font(lbl_list, font);
+    let list_y = m + scale_dpi(24, dpi);
+    st.hwnd_list = with_wide("LISTBOX", |cls| unsafe {
+        CreateWindowExW(
+            WS_EX_CLIENTEDGE,
+            cls,
+            null(),
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_CLIPSIBLINGS | WS_VSCROLL | LBS_NOTIFY as u32,
+            m,
+            list_y,
+            list_w,
+            list_h,
+            hwnd,
+            IDC_LISTBOX as _,
+            GetModuleHandleW(null()),
+            null(),
+        )
+    });
+    send_set_font(st.hwnd_list, font);
+    apply_standard_control_theme(st.hwnd_list, false);
+
+    let rx = m + list_w + scale_dpi(14, dpi);
+    let rw = scale_dpi(148, dpi);
+    let btn_h = scale_dpi(28, dpi);
+    let mut by = list_y;
+
+    st.hwnd_btn_up = create_push_button(
+        hwnd,
+        "上へ(&U)",
+        (rx, by, rw, btn_h),
+        IDC_BTN_UP as usize,
+        false,
+    );
+    by += scale_dpi(34, dpi);
+    st.hwnd_btn_down = create_push_button(
+        hwnd,
+        "下へ(&D)",
+        (rx, by, rw, btn_h),
+        IDC_BTN_DOWN as usize,
+        false,
+    );
+    by += scale_dpi(40, dpi);
+    st.hwnd_btn_rename = create_push_button(
+        hwnd,
+        "名前変更(&R)",
+        (rx, by, rw, btn_h),
+        IDC_BTN_RENAME as usize,
+        false,
+    );
+    by += scale_dpi(34, dpi);
+    st.hwnd_btn_del = create_push_button(
+        hwnd,
+        "削除(&X)",
+        (rx, by, rw, btn_h),
+        IDC_BTN_DELETE as usize,
+        false,
+    );
+
+    let name_y = list_y + list_h + scale_dpi(12, dpi);
+    let lbl_name = create_label(
+        hwnd,
+        "カテゴリー名(&N):",
+        (m, name_y, scale_dpi(110, dpi), scale_dpi(24, dpi)),
+        502,
+    );
+    send_set_font(lbl_name, font);
+    st.hwnd_name = create_single_line_edit(
+        hwnd,
+        (
+            m + scale_dpi(116, dpi),
+            name_y,
+            scale_dpi(196, dpi),
+            scale_dpi(24, dpi),
+        ),
+        IDC_NAME_EDIT as usize,
+        "",
+    );
+    set_edit_cue_banner(st.hwnd_name, "新しいカテゴリー名を入力");
+
+    let _btn_add = create_push_button(
+        hwnd,
+        "追加(&A)",
+        (
+            m + scale_dpi(322, dpi),
+            name_y - scale_dpi(2, dpi),
+            scale_dpi(100, dpi),
+            btn_h,
+        ),
+        IDC_BTN_ADD as usize,
+        false,
+    );
+
+    let close_y = name_y + scale_dpi(38, dpi);
+    let _btn_close = create_push_button(
+        hwnd,
+        "閉じる",
+        (
+            m + scale_dpi(322, dpi),
+            close_y,
+            scale_dpi(100, dpi),
+            scale_dpi(30, dpi),
+        ),
+        ID_CLOSE as usize,
+        false,
+    );
+
+    repopulate_cat_listbox(st, 0, false);
+    unsafe {
+        SetFocus(st.hwnd_list);
+    }
+}
+
+unsafe fn handle_cat_add(hwnd: HWND, st: &mut CatMgrState) {
+    let name = trim_and_sanitize(&get_window_text(st.hwnd_name));
+    if name.is_empty() {
+        show_error(
+            hwnd,
+            "入力エラー",
+            "追加するカテゴリー名を入力してください。",
+        );
+        unsafe { SetFocus(st.hwnd_name) };
+    } else if st.categories.iter().any(|c| c.name == name) {
+        show_error(hwnd, "重複エラー", "同じ名前のカテゴリーが既に存在します。");
+        unsafe {
+            SetFocus(st.hwnd_name);
+            SendMessageW(st.hwnd_name, EM_SETSEL, 0, -1);
+        }
+    } else {
+        let order = st.categories.len() as i32;
+        let added_name = name.clone();
+        st.categories.push(Category {
+            id: new_uuid_v4(),
+            name,
+            order,
+        });
+        st.changed = true;
+        let new_idx = st.categories.len() - 1;
+        repopulate_cat_listbox(st, new_idx, true);
+        uia::announce(hwnd, &format!("カテゴリー「{added_name}」を追加しました。"));
+    }
+}
+
+unsafe fn handle_cat_rename(hwnd: HWND, st: &mut CatMgrState) {
+    let sel = unsafe { SendMessageW(st.hwnd_list, LB_GETCURSEL, 0, 0) };
+    if sel < 0 {
+        return;
+    }
+    let idx = sel as usize;
+    if st
+        .categories
+        .get(idx)
+        .is_none_or(|c| c.id == UNCATEGORIZED_ID)
+    {
+        return;
+    }
+    let name = trim_and_sanitize(&get_window_text(st.hwnd_name));
+    if name.is_empty() {
+        show_error(hwnd, "入力エラー", "新しいカテゴリー名を入力してください。");
+        unsafe { SetFocus(st.hwnd_name) };
+    } else if st.categories[idx].name == name {
+        uia::announce(hwnd, "カテゴリー名は変更されていません。");
+    } else if st
+        .categories
+        .iter()
+        .enumerate()
+        .any(|(i, c)| i != idx && c.name == name)
+    {
+        show_error(hwnd, "重複エラー", "同じ名前のカテゴリーが既に存在します。");
+        unsafe {
+            SetFocus(st.hwnd_name);
+            SendMessageW(st.hwnd_name, EM_SETSEL, 0, -1);
+        }
+    } else {
+        let renamed = name.clone();
+        st.categories[idx].name = name;
+        st.changed = true;
+        repopulate_cat_listbox(st, idx, false);
+        uia::announce(
+            hwnd,
+            &format!("カテゴリー名を「{renamed}」へ変更しました。"),
+        );
+    }
+}
+
+unsafe fn handle_cat_move(hwnd: HWND, st: &mut CatMgrState, move_up: bool) {
+    let sel = unsafe { SendMessageW(st.hwnd_list, LB_GETCURSEL, 0, 0) };
+    if move_up && sel > 1 {
+        let idx = sel as usize;
+        let moved = st.categories[idx].name.clone();
+        st.categories.swap(idx, idx - 1);
+        st.changed = true;
+        repopulate_cat_listbox(st, idx - 1, false);
+        uia::announce(hwnd, &format!("「{moved}」を上に移動しました。"));
+    } else if !move_up && sel >= 1 && (sel as usize) + 1 < st.categories.len() {
+        let idx = sel as usize;
+        let moved = st.categories[idx].name.clone();
+        st.categories.swap(idx, idx + 1);
+        st.changed = true;
+        repopulate_cat_listbox(st, idx + 1, false);
+        uia::announce(hwnd, &format!("「{moved}」を下に移動しました。"));
+    }
+}
+
+unsafe fn handle_cat_delete(hwnd: HWND, st: &mut CatMgrState) {
+    let sel = unsafe { SendMessageW(st.hwnd_list, LB_GETCURSEL, 0, 0) };
+    if sel < 1 {
+        return;
+    }
+    let idx = sel as usize;
+    let Some(target) = st.categories.get(idx).cloned() else {
+        return;
+    };
+    if target.id == UNCATEGORIZED_ID {
+        return;
+    }
+    let affected = st
+        .contacts_snapshot
+        .iter()
+        .filter(|cid| cid.as_str() == target.id)
+        .count();
+    let msg = if affected > 0 {
+        format!(
+            "カテゴリー「{}」を削除しますか？\r\n所属する {affected} 件の連絡先は「未分類」へ移動します。",
+            target.name
+        )
+    } else {
+        format!("カテゴリー「{}」を削除しますか？", target.name)
+    };
+    if confirm_yes_no_default_no(hwnd, "カテゴリー削除の確認", &msg) {
+        let deleted_name = target.name.clone();
+        st.categories.remove(idx);
+        for cid in &mut st.contacts_snapshot {
+            if *cid == target.id {
+                *cid = UNCATEGORIZED_ID.to_string();
+            }
+        }
+        st.changed = true;
+        repopulate_cat_listbox(st, idx.saturating_sub(1), false);
+        uia::announce(
+            hwnd,
+            &format!("カテゴリー「{deleted_name}」を削除しました。"),
+        );
+    }
+}
+
 unsafe extern "system" fn cat_mgr_wnd_proc(
     hwnd: HWND,
     msg: u32,
@@ -138,138 +396,10 @@ unsafe extern "system" fn cat_mgr_wnd_proc(
         }
         match msg {
             WM_CREATE => {
-                let cs = &*(l_param
-                    as *const windows_sys::Win32::UI::WindowsAndMessaging::CREATESTRUCTW);
-                SetWindowLongPtrW(hwnd, GWLP_USERDATA, cs.lpCreateParams as isize);
-                let Some(st_ptr) = get_modal_data::<CatMgrState>(hwnd) else {
+                let Some(st_ptr) = init_modal_data::<CatMgrState>(hwnd, l_param) else {
                     return -1;
                 };
-                let st = &mut *st_ptr;
-                let dpi = get_window_dpi(hwnd);
-                let font = get_paint_theme().font;
-                let m = scale_dpi(16, dpi);
-                let list_w = scale_dpi(260, dpi);
-                let list_h = scale_dpi(210, dpi);
-
-                let lbl_list = create_label(
-                    hwnd,
-                    "カテゴリー一覧(&L):",
-                    (m, m, list_w, scale_dpi(20, dpi)),
-                    501,
-                );
-                send_set_font(lbl_list, font);
-                let list_y = m + scale_dpi(24, dpi);
-                st.hwnd_list = with_wide("LISTBOX", |cls| {
-                    CreateWindowExW(
-                        WS_EX_CLIENTEDGE,
-                        cls,
-                        null(),
-                        WS_CHILD
-                            | WS_VISIBLE
-                            | WS_TABSTOP
-                            | WS_CLIPSIBLINGS
-                            | WS_VSCROLL
-                            | LBS_NOTIFY as u32,
-                        m,
-                        list_y,
-                        list_w,
-                        list_h,
-                        hwnd,
-                        IDC_LISTBOX as _,
-                        GetModuleHandleW(null()),
-                        null(),
-                    )
-                });
-                send_set_font(st.hwnd_list, font);
-                apply_standard_control_theme(st.hwnd_list, false);
-
-                let rx = m + list_w + scale_dpi(14, dpi);
-                let rw = scale_dpi(148, dpi);
-                let btn_h = scale_dpi(28, dpi);
-                let mut by = list_y;
-
-                st.hwnd_btn_up = create_push_button(
-                    hwnd,
-                    "上へ(&U)",
-                    (rx, by, rw, btn_h),
-                    IDC_BTN_UP as usize,
-                    false,
-                );
-                by += scale_dpi(34, dpi);
-                st.hwnd_btn_down = create_push_button(
-                    hwnd,
-                    "下へ(&D)",
-                    (rx, by, rw, btn_h),
-                    IDC_BTN_DOWN as usize,
-                    false,
-                );
-                by += scale_dpi(40, dpi);
-                st.hwnd_btn_rename = create_push_button(
-                    hwnd,
-                    "名前変更(&R)",
-                    (rx, by, rw, btn_h),
-                    IDC_BTN_RENAME as usize,
-                    false,
-                );
-                by += scale_dpi(34, dpi);
-                st.hwnd_btn_del = create_push_button(
-                    hwnd,
-                    "削除(&X)",
-                    (rx, by, rw, btn_h),
-                    IDC_BTN_DELETE as usize,
-                    false,
-                );
-
-                let name_y = list_y + list_h + scale_dpi(12, dpi);
-                let lbl_name = create_label(
-                    hwnd,
-                    "カテゴリー名(&N):",
-                    (m, name_y, scale_dpi(110, dpi), scale_dpi(24, dpi)),
-                    502,
-                );
-                send_set_font(lbl_name, font);
-                st.hwnd_name = create_single_line_edit(
-                    hwnd,
-                    (
-                        m + scale_dpi(116, dpi),
-                        name_y,
-                        scale_dpi(196, dpi),
-                        scale_dpi(24, dpi),
-                    ),
-                    IDC_NAME_EDIT as usize,
-                    "",
-                );
-                set_edit_cue_banner(st.hwnd_name, "新しいカテゴリー名を入力");
-
-                let _btn_add = create_push_button(
-                    hwnd,
-                    "追加(&A)",
-                    (
-                        m + scale_dpi(322, dpi),
-                        name_y - scale_dpi(2, dpi),
-                        scale_dpi(100, dpi),
-                        btn_h,
-                    ),
-                    IDC_BTN_ADD as usize,
-                    false,
-                );
-
-                let close_y = name_y + scale_dpi(38, dpi);
-                let _btn_close = create_push_button(
-                    hwnd,
-                    "閉じる",
-                    (
-                        m + scale_dpi(322, dpi),
-                        close_y,
-                        scale_dpi(100, dpi),
-                        scale_dpi(30, dpi),
-                    ),
-                    ID_CLOSE as usize,
-                    false,
-                );
-
-                repopulate_cat_listbox(st, 0, false);
-                SetFocus(st.hwnd_list);
+                init_cat_mgr_controls(hwnd, &mut *st_ptr);
                 0
             }
             WM_COMMAND => {
@@ -283,129 +413,15 @@ unsafe extern "system" fn cat_mgr_wnd_proc(
                     sync_name_edit_to_selection(st);
                     sync_cat_buttons(st);
                 } else if id == IDC_BTN_ADD && code == BN_CLICKED {
-                    let name = trim_and_sanitize(&get_window_text(st.hwnd_name));
-                    if name.is_empty() {
-                        show_error(
-                            hwnd,
-                            "入力エラー",
-                            "追加するカテゴリー名を入力してください。",
-                        );
-                        SetFocus(st.hwnd_name);
-                    } else if st.categories.iter().any(|c| c.name == name) {
-                        show_error(hwnd, "重複エラー", "同じ名前のカテゴリーが既に存在します。");
-                        SetFocus(st.hwnd_name);
-                        SendMessageW(st.hwnd_name, EM_SETSEL, 0, -1);
-                    } else {
-                        let order = st.categories.len() as i32;
-                        let added_name = name.clone();
-                        st.categories.push(Category {
-                            id: new_uuid_v4(),
-                            name,
-                            order,
-                        });
-                        st.changed = true;
-                        let new_idx = st.categories.len() - 1;
-                        repopulate_cat_listbox(st, new_idx, true);
-                        uia::announce(hwnd, &format!("カテゴリー「{added_name}」を追加しました。"));
-                    }
+                    handle_cat_add(hwnd, st);
                 } else if id == IDC_BTN_RENAME && code == BN_CLICKED {
-                    let sel = SendMessageW(st.hwnd_list, LB_GETCURSEL, 0, 0);
-                    if sel < 0 {
-                        return 0;
-                    }
-                    let idx = sel as usize;
-                    if st
-                        .categories
-                        .get(idx)
-                        .is_none_or(|c| c.id == UNCATEGORIZED_ID)
-                    {
-                        return 0;
-                    }
-                    let name = trim_and_sanitize(&get_window_text(st.hwnd_name));
-                    if name.is_empty() {
-                        show_error(hwnd, "入力エラー", "新しいカテゴリー名を入力してください。");
-                        SetFocus(st.hwnd_name);
-                    } else if st.categories[idx].name == name {
-                        uia::announce(hwnd, "カテゴリー名は変更されていません。");
-                    } else if st
-                        .categories
-                        .iter()
-                        .enumerate()
-                        .any(|(i, c)| i != idx && c.name == name)
-                    {
-                        show_error(hwnd, "重複エラー", "同じ名前のカテゴリーが既に存在します。");
-                        SetFocus(st.hwnd_name);
-                        SendMessageW(st.hwnd_name, EM_SETSEL, 0, -1);
-                    } else {
-                        let renamed = name.clone();
-                        st.categories[idx].name = name;
-                        st.changed = true;
-                        repopulate_cat_listbox(st, idx, false);
-                        uia::announce(
-                            hwnd,
-                            &format!("カテゴリー名を「{renamed}」へ変更しました。"),
-                        );
-                    }
+                    handle_cat_rename(hwnd, st);
                 } else if id == IDC_BTN_UP && code == BN_CLICKED {
-                    let sel = SendMessageW(st.hwnd_list, LB_GETCURSEL, 0, 0);
-                    if sel > 1 {
-                        let idx = sel as usize;
-                        let moved = st.categories[idx].name.clone();
-                        st.categories.swap(idx, idx - 1);
-                        st.changed = true;
-                        repopulate_cat_listbox(st, idx - 1, false);
-                        uia::announce(hwnd, &format!("「{moved}」を上に移動しました。"));
-                    }
+                    handle_cat_move(hwnd, st, true);
                 } else if id == IDC_BTN_DOWN && code == BN_CLICKED {
-                    let sel = SendMessageW(st.hwnd_list, LB_GETCURSEL, 0, 0);
-                    if sel >= 1 && (sel as usize) + 1 < st.categories.len() {
-                        let idx = sel as usize;
-                        let moved = st.categories[idx].name.clone();
-                        st.categories.swap(idx, idx + 1);
-                        st.changed = true;
-                        repopulate_cat_listbox(st, idx + 1, false);
-                        uia::announce(hwnd, &format!("「{moved}」を下に移動しました。"));
-                    }
+                    handle_cat_move(hwnd, st, false);
                 } else if id == IDC_BTN_DELETE && code == BN_CLICKED {
-                    let sel = SendMessageW(st.hwnd_list, LB_GETCURSEL, 0, 0);
-                    if sel < 1 {
-                        return 0;
-                    }
-                    let idx = sel as usize;
-                    let Some(target) = st.categories.get(idx).cloned() else {
-                        return 0;
-                    };
-                    if target.id == UNCATEGORIZED_ID {
-                        return 0;
-                    }
-                    let affected = st
-                        .contacts_snapshot
-                        .iter()
-                        .filter(|cid| cid.as_str() == target.id)
-                        .count();
-                    let msg = if affected > 0 {
-                        format!(
-                            "カテゴリー「{}」を削除しますか？\r\n所属する {affected} 件の連絡先は「未分類」へ移動します。",
-                            target.name
-                        )
-                    } else {
-                        format!("カテゴリー「{}」を削除しますか？", target.name)
-                    };
-                    if confirm_yes_no_default_no(hwnd, "カテゴリー削除の確認", &msg) {
-                        let deleted_name = target.name.clone();
-                        st.categories.remove(idx);
-                        for cid in &mut st.contacts_snapshot {
-                            if *cid == target.id {
-                                *cid = UNCATEGORIZED_ID.to_string();
-                            }
-                        }
-                        st.changed = true;
-                        repopulate_cat_listbox(st, idx.saturating_sub(1), false);
-                        uia::announce(
-                            hwnd,
-                            &format!("カテゴリー「{deleted_name}」を削除しました。"),
-                        );
-                    }
+                    handle_cat_delete(hwnd, st);
                 } else if id == ID_CLOSE && code == BN_CLICKED {
                     st.done.set(true);
                 }
@@ -496,10 +512,7 @@ unsafe extern "system" fn bulk_move_wnd_proc(
         }
         match msg {
             WM_CREATE => {
-                let cs = &*(l_param
-                    as *const windows_sys::Win32::UI::WindowsAndMessaging::CREATESTRUCTW);
-                SetWindowLongPtrW(hwnd, GWLP_USERDATA, cs.lpCreateParams as isize);
-                let Some(st_ptr) = get_modal_data::<BulkMoveState>(hwnd) else {
+                let Some(st_ptr) = init_modal_data::<BulkMoveState>(hwnd, l_param) else {
                     return -1;
                 };
                 let st = &mut *st_ptr;
