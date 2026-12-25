@@ -332,7 +332,10 @@ unsafe extern "system" fn ml_wnd_proc(
             DM_GETDEFID => ((DC_HASDEFID as usize) << 16 | (ID_SAVE as usize)) as LRESULT,
             WM_COMMAND => {
                 let id = loword(w_param);
-                if let Some(st_ptr) = get_modal_data::<MailingListState<'_>>(hwnd) {
+                let code = hiword(w_param) as u32;
+                if code == BN_CLICKED
+                    && let Some(st_ptr) = get_modal_data::<MailingListState<'_>>(hwnd)
+                {
                     let st = &mut *st_ptr;
                     if id == ID_SAVE {
                         if execute_output(hwnd, st, false) {
@@ -396,6 +399,7 @@ pub(crate) fn show_mailing_list_dialog(
             parent,
             || state.done.get(),
             &ModalLoopConfig {
+                on_default_enter: Some(ID_SAVE),
                 on_cancel_esc: Some(ID_CLOSE),
                 ..Default::default()
             },

@@ -282,7 +282,7 @@ unsafe extern "system" fn cat_mgr_wnd_proc(
                 if id == IDC_LISTBOX && code == LBN_SELCHANGE {
                     sync_name_edit_to_selection(st);
                     sync_cat_buttons(st);
-                } else if id == IDC_BTN_ADD {
+                } else if id == IDC_BTN_ADD && code == BN_CLICKED {
                     let name = trim_and_sanitize(&get_window_text(st.hwnd_name));
                     if name.is_empty() {
                         show_error(
@@ -308,7 +308,7 @@ unsafe extern "system" fn cat_mgr_wnd_proc(
                         repopulate_cat_listbox(st, new_idx, true);
                         uia::announce(hwnd, &format!("カテゴリー「{added_name}」を追加しました。"));
                     }
-                } else if id == IDC_BTN_RENAME {
+                } else if id == IDC_BTN_RENAME && code == BN_CLICKED {
                     let sel = SendMessageW(st.hwnd_list, LB_GETCURSEL, 0, 0);
                     if sel < 0 {
                         return 0;
@@ -325,6 +325,8 @@ unsafe extern "system" fn cat_mgr_wnd_proc(
                     if name.is_empty() {
                         show_error(hwnd, "入力エラー", "新しいカテゴリー名を入力してください。");
                         SetFocus(st.hwnd_name);
+                    } else if st.categories[idx].name == name {
+                        uia::announce(hwnd, "カテゴリー名は変更されていません。");
                     } else if st
                         .categories
                         .iter()
@@ -344,7 +346,7 @@ unsafe extern "system" fn cat_mgr_wnd_proc(
                             &format!("カテゴリー名を「{renamed}」へ変更しました。"),
                         );
                     }
-                } else if id == IDC_BTN_UP {
+                } else if id == IDC_BTN_UP && code == BN_CLICKED {
                     let sel = SendMessageW(st.hwnd_list, LB_GETCURSEL, 0, 0);
                     if sel > 1 {
                         let idx = sel as usize;
@@ -354,7 +356,7 @@ unsafe extern "system" fn cat_mgr_wnd_proc(
                         repopulate_cat_listbox(st, idx - 1, false);
                         uia::announce(hwnd, &format!("「{moved}」を上に移動しました。"));
                     }
-                } else if id == IDC_BTN_DOWN {
+                } else if id == IDC_BTN_DOWN && code == BN_CLICKED {
                     let sel = SendMessageW(st.hwnd_list, LB_GETCURSEL, 0, 0);
                     if sel >= 1 && (sel as usize) + 1 < st.categories.len() {
                         let idx = sel as usize;
@@ -364,7 +366,7 @@ unsafe extern "system" fn cat_mgr_wnd_proc(
                         repopulate_cat_listbox(st, idx + 1, false);
                         uia::announce(hwnd, &format!("「{moved}」を下に移動しました。"));
                     }
-                } else if id == IDC_BTN_DELETE {
+                } else if id == IDC_BTN_DELETE && code == BN_CLICKED {
                     let sel = SendMessageW(st.hwnd_list, LB_GETCURSEL, 0, 0);
                     if sel < 1 {
                         return 0;
@@ -404,7 +406,7 @@ unsafe extern "system" fn cat_mgr_wnd_proc(
                             &format!("カテゴリー「{deleted_name}」を削除しました。"),
                         );
                     }
-                } else if id == ID_CLOSE {
+                } else if id == ID_CLOSE && code == BN_CLICKED {
                     st.done.set(true);
                 }
                 0
@@ -464,7 +466,11 @@ pub(crate) fn show_category_manager_dialog(
         for (i, c) in state.categories.iter_mut().enumerate() {
             c.order = i as i32;
         }
-        Some(state.categories)
+        if state.categories != categories {
+            Some(state.categories)
+        } else {
+            None
+        }
     } else {
         None
     }
@@ -553,7 +559,10 @@ unsafe extern "system" fn bulk_move_wnd_proc(
             DM_GETDEFID => ((DC_HASDEFID as usize) << 16 | (ID_OK as usize)) as LRESULT,
             WM_COMMAND => {
                 let id = loword(w_param);
-                if let Some(st_ptr) = get_modal_data::<BulkMoveState>(hwnd) {
+                let code = hiword(w_param) as u32;
+                if code == BN_CLICKED
+                    && let Some(st_ptr) = get_modal_data::<BulkMoveState>(hwnd)
+                {
                     let st = &mut *st_ptr;
                     if id == ID_OK {
                         let sel = SendMessageW(st.hwnd_combo, CB_GETCURSEL, 0, 0);

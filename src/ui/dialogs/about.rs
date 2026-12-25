@@ -76,7 +76,9 @@ unsafe extern "system" fn about_wnd_proc(
             DM_GETDEFID => ((DC_HASDEFID as usize) << 16 | (IDOK as usize)) as LRESULT,
             WM_COMMAND => {
                 let id = loword(w_param);
-                if (id == IDOK || id == IDCANCEL)
+                let code = hiword(w_param) as u32;
+                if code == BN_CLICKED
+                    && (id == IDOK || id == IDCANCEL)
                     && let Some(st) = get_modal_data::<AboutState>(hwnd)
                 {
                     (*st).done.set(true);

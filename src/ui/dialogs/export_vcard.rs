@@ -105,7 +105,10 @@ unsafe extern "system" fn target_wnd_proc(
             DM_GETDEFID => ((DC_HASDEFID as usize) << 16 | (ID_CHECKED as usize)) as LRESULT,
             WM_COMMAND => {
                 let id = loword(w_param);
-                if let Some(st_ptr) = get_modal_data::<TargetState>(hwnd) {
+                let code = hiword(w_param) as u32;
+                if code == BN_CLICKED
+                    && let Some(st_ptr) = get_modal_data::<TargetState>(hwnd)
+                {
                     let st = &mut *st_ptr;
                     if id == ID_CHECKED {
                         st.choice = Some(VCardExportTarget::CheckedAll);

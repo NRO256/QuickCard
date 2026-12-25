@@ -15,14 +15,14 @@ use windows_sys::Win32::Graphics::Gdi::{
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::HiDpi::AdjustWindowRectExForDpi;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    EnableWindow, GetFocus, GetKeyState, SetFocus, VK_CONTROL, VK_ESCAPE, VK_MENU, VK_RETURN,
-    VK_SHIFT, VK_TAB,
+    EnableWindow, GetFocus, GetKeyState, IsWindowEnabled, SetFocus, VK_CONTROL, VK_ESCAPE, VK_MENU,
+    VK_RETURN, VK_SHIFT, VK_TAB,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GWL_STYLE, GetClassNameW,
     GetClientRect, GetDlgCtrlID, GetMessageW, GetNextDlgTabItem, GetParent, GetWindowLongPtrW,
-    GetWindowRect, IsDialogMessageW, MSG, PostQuitMessage, RegisterClassExW, SendMessageW,
-    SetForegroundWindow, SetWindowLongPtrW, ShowWindow, TranslateMessage, WM_CHAR, WM_CTLCOLORBTN,
+    GetWindowRect, IsChild, IsDialogMessageW, MSG, PostQuitMessage, RegisterClassExW, SendMessageW,
+    SetForegroundWindow, SetWindowLongPtrW, ShowWindow, TranslateMessage, WM_CTLCOLORBTN,
     WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC, WM_ERASEBKGND, WM_KEYDOWN, WNDCLASSEXW,
     WS_CAPTION, WS_CLIPCHILDREN, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
 };
@@ -262,10 +262,6 @@ pub(crate) fn run_modal_loop(
         ShowWindow(dlg, SW_SHOW);
         let mut msg: MSG = core::mem::zeroed();
         let mut quit_code: Option<i32> = None;
-        let mut suppress_tab_char = false;
-        let mut suppress_ctrl_a_char = false;
-        let mut suppress_ctrl_z_char = false;
-        let mut suppress_ctrl_y_char = false;
 
         while !done_check() {
             let ret = GetMessageW(&raw mut msg, null_mut(), 0, 0);
@@ -276,26 +272,20 @@ pub(crate) fn run_modal_loop(
                 break;
             }
 
-            // 全 EDIT（単一行・複数行読取専用含む）の Ctrl+A 全選択
-            if msg.message == WM_CHAR && msg.wParam == 0x09 && suppress_tab_char {
-                suppress_tab_char = false;
+            // ComboBox 展開中の Enter / Esc 保護（最優先でコンボボックス既定処理へ委譲）
+            if msg.message == WM_KEYDOWN
+                && (msg.wParam == VK_RETURN as usize || msg.wParam == VK_ESCAPE as usize)
+                && is_focused_combobox_dropped()
+            {
+                TranslateMessage(&raw const msg);
+                DispatchMessageW(&raw const msg);
                 continue;
             }
-            if msg.message == WM_CHAR && msg.wParam == 0x01 && suppress_ctrl_a_char {
-                suppress_ctrl_a_char = false;
-                continue;
-            }
-            if msg.message == WM_CHAR && msg.wParam == 0x1A && suppress_ctrl_z_char {
-                suppress_ctrl_z_char = false;
-                continue;
-            }
-            if msg.message == WM_CHAR && msg.wParam == 0x19 && suppress_ctrl_y_char {
-                suppress_ctrl_y_char = false;
-                continue;
-            }
+
             if (on_undo.is_some() || on_redo.is_some())
                 && msg.message == WM_KEYDOWN
                 && (msg.wParam == b'Z' as usize || msg.wParam == b'Y' as usize)
+                && !is_focused_combobox_dropped()
             {
                 let ctrl = (GetKeyState(VK_CONTROL as i32) as u16 & 0x8000) != 0;
                 let alt = (GetKeyState(VK_MENU as i32) as u16 & 0x8000) != 0;
@@ -305,7 +295,6 @@ pub(crate) fn run_modal_loop(
                         && !shift
                         && let Some(undo_id) = on_undo
                     {
-                        suppress_ctrl_z_char = true;
                         SendMessageW(
                             dlg,
                             windows_sys::Win32::UI::WindowsAndMessaging::WM_COMMAND,
@@ -317,11 +306,6 @@ pub(crate) fn run_modal_loop(
                         || (msg.wParam == b'Z' as usize && shift))
                         && let Some(redo_id) = on_redo
                     {
-                        if msg.wParam == b'Y' as usize {
-                            suppress_ctrl_y_char = true;
-                        } else {
-                            suppress_ctrl_z_char = true;
-                        }
                         SendMessageW(
                             dlg,
                             windows_sys::Win32::UI::WindowsAndMessaging::WM_COMMAND,
@@ -332,16 +316,22 @@ pub(crate) fn run_modal_loop(
                     }
                 }
             }
+            // 全 EDIT（単一行・複数行読取専用含む）の Ctrl+A 全選択
             if msg.message == WM_KEYDOWN && msg.wParam == b'A' as usize {
                 let ctrl = (GetKeyState(VK_CONTROL as i32) as u16 & 0x8000) != 0;
                 let alt = (GetKeyState(VK_MENU as i32) as u16 & 0x8000) != 0;
+                let shift = (GetKeyState(VK_SHIFT as i32) as u16 & 0x8000) != 0;
                 let focus = GetFocus();
-                if ctrl && !alt && (multiline_ro_edits.contains(&focus) || is_class_edit(focus)) {
-                    suppress_ctrl_a_char = true;
+                if ctrl
+                    && !alt
+                    && !shift
+                    && (multiline_ro_edits.contains(&focus) || is_class_edit(focus))
+                {
                     SendMessageW(focus, EM_SETSEL, 0, -1);
                     continue;
                 }
             }
+            // 複数行読取専用 EDIT からの Tab / Shift+Tab 脱出
             if msg.message == WM_KEYDOWN && msg.wParam == VK_TAB as usize {
                 let ctrl = (GetKeyState(VK_CONTROL as i32) as u16 & 0x8000) != 0;
                 let alt = (GetKeyState(VK_MENU as i32) as u16 & 0x8000) != 0;
@@ -350,7 +340,6 @@ pub(crate) fn run_modal_loop(
                 if !ctrl && !alt && multiline_ro_edits.contains(&focus) {
                     let next = GetNextDlgTabItem(dlg, focus, i32::from(shift));
                     if !next.is_null() {
-                        suppress_tab_char = true;
                         SetFocus(next);
                         continue;
                     }
@@ -361,10 +350,12 @@ pub(crate) fn run_modal_loop(
             if let Some(save_id) = on_ctrl_s
                 && msg.message == WM_KEYDOWN
                 && msg.wParam == b'S' as usize
+                && !is_focused_combobox_dropped()
             {
                 let ctrl = (GetKeyState(VK_CONTROL as i32) as u16 & 0x8000) != 0;
                 let alt = (GetKeyState(VK_MENU as i32) as u16 & 0x8000) != 0;
-                if ctrl && !alt {
+                let shift = (GetKeyState(VK_SHIFT as i32) as u16 & 0x8000) != 0;
+                if ctrl && !alt && !shift {
                     SendMessageW(
                         dlg,
                         windows_sys::Win32::UI::WindowsAndMessaging::WM_COMMAND,
@@ -375,51 +366,49 @@ pub(crate) fn run_modal_loop(
                 }
             }
 
-            // ComboBox 展開中の Enter / Esc 保護
-            if (msg.message == WM_KEYDOWN
-                && (msg.wParam == VK_RETURN as usize || msg.wParam == VK_ESCAPE as usize))
-                && is_focused_combobox_dropped()
-            {
-                TranslateMessage(&raw const msg);
-                DispatchMessageW(&raw const msg);
-                continue;
-            }
-
             // Esc キャンセル
             if let Some(cancel_id) = on_cancel_esc
                 && msg.message == WM_KEYDOWN
                 && msg.wParam == VK_ESCAPE as usize
             {
-                SendMessageW(
-                    dlg,
-                    windows_sys::Win32::UI::WindowsAndMessaging::WM_COMMAND,
-                    cancel_id as WPARAM,
-                    0,
-                );
-                continue;
+                let ctrl = (GetKeyState(VK_CONTROL as i32) as u16 & 0x8000) != 0;
+                let alt = (GetKeyState(VK_MENU as i32) as u16 & 0x8000) != 0;
+                if !ctrl && !alt {
+                    SendMessageW(
+                        dlg,
+                        windows_sys::Win32::UI::WindowsAndMessaging::WM_COMMAND,
+                        cancel_id as WPARAM,
+                        0,
+                    );
+                    continue;
+                }
             }
 
             // Enter キー処理:
             // プッシュボタン上にフォーカスがある場合は、DM_GETDEFID に吸い込まれないよう
             // 必ずフォーカス中ボタン自身を実行する（キャンセル押下時の保存誤爆を防止）。
             if msg.message == WM_KEYDOWN && msg.wParam == VK_RETURN as usize {
-                if let Some(btn_id) = focused_push_button_id() {
-                    SendMessageW(
-                        dlg,
-                        windows_sys::Win32::UI::WindowsAndMessaging::WM_COMMAND,
-                        btn_id as WPARAM,
-                        0,
-                    );
-                    continue;
-                }
-                if let Some(def_id) = on_default_enter {
-                    SendMessageW(
-                        dlg,
-                        windows_sys::Win32::UI::WindowsAndMessaging::WM_COMMAND,
-                        def_id as WPARAM,
-                        0,
-                    );
-                    continue;
+                let ctrl = (GetKeyState(VK_CONTROL as i32) as u16 & 0x8000) != 0;
+                let alt = (GetKeyState(VK_MENU as i32) as u16 & 0x8000) != 0;
+                if !ctrl && !alt {
+                    if let Some(btn_id) = focused_push_button_id(dlg) {
+                        SendMessageW(
+                            dlg,
+                            windows_sys::Win32::UI::WindowsAndMessaging::WM_COMMAND,
+                            btn_id as WPARAM,
+                            0,
+                        );
+                        continue;
+                    }
+                    if let Some(def_id) = on_default_enter {
+                        SendMessageW(
+                            dlg,
+                            windows_sys::Win32::UI::WindowsAndMessaging::WM_COMMAND,
+                            def_id as WPARAM,
+                            0,
+                        );
+                        continue;
+                    }
                 }
             }
 
@@ -453,10 +442,15 @@ fn is_class_edit(hwnd: HWND) -> bool {
     len > 0 && String::from_utf16_lossy(&buf[..len as usize]).eq_ignore_ascii_case("Edit")
 }
 
-fn focused_push_button_id() -> Option<u16> {
+fn focused_push_button_id(dlg: HWND) -> Option<u16> {
     let focus = unsafe { GetFocus() };
     if focus.is_null() {
         return None;
+    }
+    unsafe {
+        if IsChild(dlg, focus) == 0 || IsWindowEnabled(focus) == 0 {
+            return None;
+        }
     }
     let mut buf = [0u16; 32];
     let len = unsafe { GetClassNameW(focus, buf.as_mut_ptr(), buf.len() as i32) };

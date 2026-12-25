@@ -10,7 +10,9 @@ use quickcard::config::save_config;
 use quickcard::filter::ALL_CATEGORIES_ID;
 use quickcard::storage::save_contacts;
 
-use super::view::{refresh_category_combo, refresh_list_and_status, refresh_status_only};
+use super::view::{
+    refresh_category_combo, refresh_list_and_status, refresh_status_only, restore_list_focus,
+};
 use crate::ui::helpers::show_error;
 use crate::ui::state::*;
 use crate::ui::uia;
@@ -69,7 +71,7 @@ pub(super) fn try_commit_book_change(
     }
 }
 
-pub(super) fn persist_config_if_writable() {
+pub(in crate::ui::window) fn persist_config_if_writable() {
     let prep = with_state(|s| {
         if s.read_only {
             None
@@ -171,6 +173,7 @@ fn apply_history_transition(hwnd: HWND, is_undo: bool) {
     }
     refresh_category_combo();
     refresh_list_and_status(None, false);
+    restore_list_focus();
     uia::announce(hwnd, &msg);
 }
 

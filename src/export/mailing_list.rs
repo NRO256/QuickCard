@@ -47,8 +47,8 @@ pub fn build_mailing_list(contacts: &[&Contact], format: MailingListFormat) -> M
     let mut skipped_names = Vec::new();
 
     for c in contacts {
-        let name = c.display_name();
-        let email = c.email.trim();
+        let name = sanitize_inline(&c.display_name());
+        let email = sanitize_inline(&c.email);
         if email.is_empty() {
             skipped_names.push(name);
             continue;
@@ -70,6 +70,10 @@ pub fn build_mailing_list(contacts: &[&Contact], format: MailingListFormat) -> M
         included_count,
         skipped_names,
     }
+}
+
+fn sanitize_inline(s: &str) -> String {
+    s.trim().chars().filter(|c| !c.is_control()).collect()
 }
 
 pub fn write_utf8_text(path: &Path, text: &str, with_bom: bool) -> Result<(), std::io::Error> {
@@ -136,5 +140,18 @@ mod tests {
         let bytes_no_bom = std::fs::read(&path).unwrap();
         assert_eq!(bytes_no_bom, b"abc\r\n");
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn test_mailing_list_strips_control_chars_from_name_and_email() {
+        let c = Contact {
+            last_name: "山田\r\n改行".into(),
+            email: "yamada@example.com\r\nbcc:evil@example.com".into(),
+            ..Default::default()
+        };
+        let out = build_mailing_list(&[&c], MailingListFormat::NameCommaEmail);
+        assert_eq!(out.included_count, 1);
+        assert_eq!(out.text.matches("\r\n").count(), 1);
+        assert!(!out.text.contains("山田\r\n"));
     }
 }

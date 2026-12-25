@@ -12,7 +12,7 @@ use super::persist_config_if_writable;
 use crate::ui::dialogs::about::show_about_dialog;
 use crate::ui::dialogs::qr_dialog::show_qr_dialog;
 use crate::ui::ffi_ext::*;
-use crate::ui::helpers::with_wide;
+use crate::ui::helpers::{show_error, with_wide};
 use crate::ui::state::*;
 use crate::ui::uia;
 use crate::ui::window::view::{
@@ -31,12 +31,17 @@ pub(in crate::ui::window) fn action_send_mail(hwnd: HWND) {
         );
         return;
     };
-    action_open_url(hwnd, &url);
-    let msg = format!(
-        "「{}」宛のメール作成画面を開きました。",
-        contact.display_name()
-    );
-    refresh_status_only(Some(&msg), true);
+    if action_open_url(hwnd, &url) {
+        let msg = format!(
+            "「{}」宛のメール作成画面を開きました。",
+            contact.display_name()
+        );
+        refresh_status_only(Some(&msg), true);
+    } else {
+        let err_msg = "既定のメールアプリを起動できませんでした。Windows の既定のアプリ設定を確認してください。";
+        show_error(hwnd, "メール作成エラー", err_msg);
+        refresh_status_only(Some(err_msg), true);
+    }
 }
 
 pub(in crate::ui::window) fn action_open_map(hwnd: HWND) {
@@ -48,12 +53,17 @@ pub(in crate::ui::window) fn action_open_map(hwnd: HWND) {
         refresh_status_only(Some("選択中の連絡先に住所が登録されていません。"), true);
         return;
     };
-    action_open_url(hwnd, &url);
-    let msg = format!(
-        "「{}」の住所を Google マップで開きました。",
-        contact.display_name()
-    );
-    refresh_status_only(Some(&msg), true);
+    if action_open_url(hwnd, &url) {
+        let msg = format!(
+            "「{}」の住所を Google マップで開きました。",
+            contact.display_name()
+        );
+        refresh_status_only(Some(&msg), true);
+    } else {
+        let err_msg = "既定のブラウザーで Google マップを開けませんでした。";
+        show_error(hwnd, "Google マップ起動エラー", err_msg);
+        refresh_status_only(Some(err_msg), true);
+    }
 }
 
 pub(in crate::ui::window) fn action_set_missing_filter(filter: MissingFieldFilter) {
@@ -111,17 +121,26 @@ pub(in crate::ui::window) fn action_set_sort(key: SortKey, order: SortOrder) {
         s.status_message = msg.clone();
     });
     refresh_list_and_status(preserve.as_deref(), false);
+    persist_config_if_writable();
     if let Some(hwnd_main) = with_ui(|u| u.hwnd_main) {
         uia::announce(hwnd_main, &msg);
     }
 }
 
-pub(in crate::ui::window) fn action_open_url(hwnd: HWND, url: &str) {
-    with_wide("open", |op| {
+pub(in crate::ui::window) fn is_allowed_external_url(url: &str) -> bool {
+    url.starts_with("https://") || url.starts_with("mailto:")
+}
+
+pub(in crate::ui::window) fn action_open_url(hwnd: HWND, url: &str) -> bool {
+    if !is_allowed_external_url(url) {
+        return false;
+    }
+    let ret = with_wide("open", |op| {
         with_wide(url, |u| unsafe {
-            ShellExecuteW(hwnd, op, u, null(), null(), SW_SHOWNORMAL);
-        });
+            ShellExecuteW(hwnd, op, u, null(), null(), SW_SHOWNORMAL)
+        })
     });
+    (ret as isize) > 32
 }
 
 pub(in crate::ui::window) fn action_about(hwnd: HWND) {
@@ -156,5 +175,14 @@ mod tests {
             sort_order_label(SortKey::CreatedAt, SortOrder::Desc),
             "登録順降順"
         );
+    }
+
+    #[test]
+    fn test_is_allowed_external_url() {
+        assert!(is_allowed_external_url("https://nro256.github.io/portal/"));
+        assert!(is_allowed_external_url("mailto:user@example.com"));
+        assert!(!is_allowed_external_url("http://example.com"));
+        assert!(!is_allowed_external_url("file:///C:/Windows/win.ini"));
+        assert!(!is_allowed_external_url("cmd.exe"));
     }
 }

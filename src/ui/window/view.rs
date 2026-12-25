@@ -325,10 +325,18 @@ pub(super) fn update_statusbar_texts(hwnd_status: HWND, parts: &[String; 4]) {
     let theme = get_paint_theme();
     let owner_draw = theme.dark && !theme.high_contrast;
     for (i, text) in parts.iter().enumerate() {
-        let flags = (i as u32) | if owner_draw { SBT_OWNERDRAW } else { 0 };
-        with_wide(text, |p| unsafe {
-            SendMessageW(hwnd_status, SB_SETTEXTW, flags as WPARAM, p as LPARAM);
-        });
+        if owner_draw {
+            // SBT_OWNERDRAW では lParam が文字列コピーされず itemData として保持されるため、
+            // 一時スタックポインタを渡さず 0 を指定し、描画時に status_parts を参照する。
+            let flags = (i as u32) | SBT_OWNERDRAW;
+            unsafe {
+                SendMessageW(hwnd_status, SB_SETTEXTW, flags as WPARAM, 0);
+            }
+        } else {
+            with_wide(text, |p| unsafe {
+                SendMessageW(hwnd_status, SB_SETTEXTW, i as WPARAM, p as LPARAM);
+            });
+        }
     }
 }
 

@@ -7,7 +7,8 @@ use std::ptr::null_mut;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GetWindowTextLengthW, SendMessageW, SetWindowLongPtrW, WM_CLOSE, WM_COMMAND, WM_CREATE,
+    GetParent, GetWindowTextLengthW, SendMessageW, SetWindowLongPtrW, WM_CLOSE, WM_COMMAND,
+    WM_CREATE,
 };
 
 use quickcard::history::UndoHistory;
@@ -111,7 +112,36 @@ struct ContactDialogState {
     done: Cell<bool>,
 }
 
-unsafe fn capture_raw_input(st: &ContactDialogState) -> RawContactInput {
+/// `CBS_DROPDOWN` の `CBN_SELCHANGE` 発火時点では内部 EDIT のテキストがまだ旧値のままのため、
+/// `CB_GETCURSEL` + `CB_GETLBTEXT` で新しい選択文字列を直接取得する。
+unsafe fn get_combobox_selected_text(hwnd_combo: HWND) -> Option<String> {
+    let sel = unsafe { SendMessageW(hwnd_combo, CB_GETCURSEL, 0, 0) };
+    if sel < 0 {
+        return None;
+    }
+    let len = unsafe { SendMessageW(hwnd_combo, CB_GETLBTEXTLEN, sel as usize, 0) };
+    if len < 0 {
+        return None;
+    }
+    let mut buf = vec![0u16; (len as usize) + 1];
+    let copied = unsafe {
+        SendMessageW(
+            hwnd_combo,
+            CB_GETLBTEXT,
+            sel as usize,
+            buf.as_mut_ptr() as LPARAM,
+        )
+    };
+    if copied < 0 {
+        return None;
+    }
+    Some(String::from_utf16_lossy(&buf[..copied as usize]))
+}
+
+unsafe fn capture_raw_input_with_pref(
+    st: &ContactDialogState,
+    pref_override: Option<String>,
+) -> RawContactInput {
     let cat_idx = unsafe { SendMessageW(st.hwnd_cat, CB_GETCURSEL, 0, 0) };
     let category_id = if cat_idx >= 0 && (cat_idx as usize) < st.categories.len() {
         st.categories[cat_idx as usize].id.clone()
@@ -127,11 +157,15 @@ unsafe fn capture_raw_input(st: &ContactDialogState) -> RawContactInput {
         email: get_window_text(st.hwnd_email),
         phone: get_window_text(st.hwnd_phone),
         postal_code: get_window_text(st.hwnd_postal),
-        prefecture: get_window_text(st.hwnd_pref),
+        prefecture: pref_override.unwrap_or_else(|| get_window_text(st.hwnd_pref)),
         city: get_window_text(st.hwnd_city),
         street: get_window_text(st.hwnd_street),
         building: get_window_text(st.hwnd_building),
     }
+}
+
+unsafe fn capture_raw_input(st: &ContactDialogState) -> RawContactInput {
+    unsafe { capture_raw_input_with_pref(st, None) }
 }
 
 unsafe fn apply_raw_input(st: &mut ContactDialogState, snap: &RawContactInput) {
@@ -151,6 +185,23 @@ unsafe fn apply_raw_input(st: &mut ContactDialogState, snap: &RawContactInput) {
     set_window_text(st.hwnd_email, &snap.email);
     set_window_text(st.hwnd_phone, &snap.phone);
     set_window_text(st.hwnd_postal, &snap.postal_code);
+    // 都道府県コンボの選択状態とエディット表示を同期
+    let pref_sel = if snap.prefecture.is_empty() {
+        Some(0usize)
+    } else {
+        PREFECTURES
+            .iter()
+            .position(|&p| p == snap.prefecture)
+            .map(|i| i + 1)
+    };
+    unsafe {
+        SendMessageW(
+            st.hwnd_pref,
+            CB_SETCURSEL,
+            pref_sel.unwrap_or(usize::MAX),
+            0,
+        );
+    }
     set_window_text(st.hwnd_pref, &snap.prefecture);
     set_window_text(st.hwnd_city, &snap.city);
     set_window_text(st.hwnd_street, &snap.street);
@@ -176,6 +227,16 @@ unsafe fn apply_raw_input(st: &mut ContactDialogState, snap: &RawContactInput) {
         let len = unsafe { GetWindowTextLengthW(focus) }.max(0) as usize;
         unsafe {
             SendMessageW(focus, EM_SETSEL, len, len as LPARAM);
+        }
+    } else if focus == st.hwnd_pref || unsafe { GetParent(focus) } == st.hwnd_pref {
+        let len = snap
+            .prefecture
+            .encode_utf16()
+            .count()
+            .min(u16::MAX as usize) as u32;
+        let sel = ((len << 16) | len) as LPARAM;
+        unsafe {
+            SendMessageW(st.hwnd_pref, CB_SETEDITSEL, 0, sel);
         }
     }
 }
@@ -440,7 +501,12 @@ unsafe extern "system" fn contact_wnd_proc(
                 {
                     let st = &mut *st_ptr;
                     if !st.suppress_history {
-                        let current = capture_raw_input(st);
+                        let pref_override = if id as usize == IDC_PREF && code == CBN_SELCHANGE {
+                            get_combobox_selected_text(st.hwnd_pref)
+                        } else {
+                            None
+                        };
+                        let current = capture_raw_input_with_pref(st, pref_override);
                         if current != st.last_snapshot {
                             let prev = core::mem::replace(&mut st.last_snapshot, current);
                             st.history.push("入力変更", prev);
@@ -448,7 +514,7 @@ unsafe extern "system" fn contact_wnd_proc(
                     }
                     return 0;
                 }
-                if id == ID_SAVE {
+                if id == ID_SAVE && code == BN_CLICKED {
                     let st = &mut *st_ptr;
                     let raw = capture_raw_input(st);
                     match validate_contact_fields(&raw) {
@@ -470,7 +536,7 @@ unsafe extern "system" fn contact_wnd_proc(
                             }
                         }
                     }
-                } else if id == ID_CANCEL {
+                } else if id == ID_CANCEL && code == BN_CLICKED {
                     (*st_ptr).done.set(true);
                 }
                 0

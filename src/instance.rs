@@ -30,7 +30,7 @@ fn to_wide_str(s: &str) -> Vec<u16> {
 /// ディレクトリパスを正規化（`GetFinalPathNameByHandleW` → 失敗時 `GetFullPathNameW` → 小文字統一）し、
 /// SHA-256 先頭 16 桁（小文字 16 進）を返す。
 pub(crate) fn compute_dir_hash16(dir: &Path) -> String {
-    let normalized = normalize_dir_path(dir).to_ascii_lowercase();
+    let normalized = normalize_dir_path(dir).to_lowercase();
     let mut hasher = Sha256::new();
     hasher.update(normalized.as_bytes());
     let digest = hasher.finalize();

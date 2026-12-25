@@ -260,7 +260,7 @@ pub(crate) fn save_file_dialog(
     default_name: &str,
 ) -> Option<PathBuf> {
     let filter_w = build_file_filter_wide(filter_pairs);
-    let mut file_buf = vec![0u16; 1024];
+    let mut file_buf = vec![0u16; 4096];
     for (i, u) in default_name
         .encode_utf16()
         .take(file_buf.len() - 1)
@@ -295,7 +295,7 @@ pub(crate) fn open_file_dialog(
     filter_pairs: &[(&str, &str)],
 ) -> Option<PathBuf> {
     let filter_w = build_file_filter_wide(filter_pairs);
-    let mut file_buf = vec![0u16; 1024];
+    let mut file_buf = vec![0u16; 4096];
     let title_w = to_wide(title);
 
     let mut ofn: OPENFILENAMEW = unsafe { core::mem::zeroed() };

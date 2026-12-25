@@ -21,12 +21,44 @@ impl ParsedProperty {
                     .split(',')
                     .any(|v| v.trim().trim_matches('"') == token_upper);
             }
-            if token_upper == "PREF" && up.starts_with("PREF=") {
-                let val = up.trim_start_matches("PREF=").trim_matches('"');
-                return val == "1";
+            if token_upper == "PREF"
+                && let Some(rest) = up.strip_prefix("PREF=")
+            {
+                return rest.trim_matches('"') == "1";
             }
             false
         })
+    }
+
+    /// vCard 2.1/3.0 `PREF`（優先度 1）または vCard 4.0 `PREF=1..=100` の数値優先度を返す。
+    pub(crate) fn pref_rank(&self) -> Option<u8> {
+        let mut best: Option<u8> = None;
+        for p in &self.params {
+            let up = p.to_ascii_uppercase();
+            let rank = if up == "PREF" {
+                Some(1)
+            } else if let Some(rest) = up.strip_prefix("TYPE=") {
+                if rest
+                    .split(',')
+                    .any(|v| v.trim().trim_matches('"') == "PREF")
+                {
+                    Some(1)
+                } else {
+                    None
+                }
+            } else if let Some(rest) = up.strip_prefix("PREF=") {
+                rest.trim_matches('"')
+                    .parse::<u8>()
+                    .ok()
+                    .filter(|&n| (1..=100).contains(&n))
+            } else {
+                None
+            };
+            if let Some(r) = rank {
+                best = Some(best.map_or(r, |cur| cur.min(r)));
+            }
+        }
+        best
     }
 }
 
@@ -78,7 +110,14 @@ pub(crate) fn unfold_vcard_lines(input: &str) -> Vec<String> {
         if let Some(cont) = raw.strip_prefix(' ').or_else(|| raw.strip_prefix('\t'))
             && let Some(last) = unfolded.last_mut()
         {
-            last.push_str(cont);
+            if is_qp_line_header(last)
+                && let Some(stripped) = cont.strip_suffix('=')
+            {
+                last.push_str(stripped);
+                continuing_qp = true;
+            } else {
+                last.push_str(cont);
+            }
             continue;
         }
 
@@ -246,16 +285,21 @@ fn split_unescaped_semicolons(s: &str) -> Vec<String> {
     parts
 }
 
+fn normalize_qp_newlines(s: &str) -> String {
+    s.replace("\r\n", "\n").replace('\r', "\n")
+}
+
 pub(crate) fn decode_scalar_value(prop: &ParsedProperty) -> Option<String> {
     if prop.is_base64 {
         return None;
     }
-    let decoded = if prop.is_quoted_printable {
-        decode_quoted_printable(&prop.raw_value)
+    if prop.is_quoted_printable {
+        Some(normalize_qp_newlines(&decode_quoted_printable(
+            &prop.raw_value,
+        )))
     } else {
-        prop.raw_value.clone()
-    };
-    Some(unescape_vcard_value(&decoded))
+        Some(unescape_vcard_value(&prop.raw_value))
+    }
 }
 
 pub(crate) fn decode_structured_value(prop: &ParsedProperty) -> Option<Vec<String>> {
@@ -265,12 +309,11 @@ pub(crate) fn decode_structured_value(prop: &ParsedProperty) -> Option<Vec<Strin
     let parts = split_unescaped_semicolons(&prop.raw_value);
     let mut out = Vec::with_capacity(parts.len());
     for part in parts {
-        let decoded = if prop.is_quoted_printable {
-            decode_quoted_printable(&part)
+        if prop.is_quoted_printable {
+            out.push(normalize_qp_newlines(&decode_quoted_printable(&part)));
         } else {
-            part
-        };
-        out.push(unescape_vcard_value(&decoded));
+            out.push(unescape_vcard_value(&part));
+        }
     }
     Some(out)
 }

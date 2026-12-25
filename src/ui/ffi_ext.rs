@@ -21,8 +21,10 @@ pub(crate) const LVM_SETITEMSTATE: u32 = 0x102B;
 pub(crate) const LVM_GETNEXTITEM: u32 = 0x100C;
 pub(crate) const LVM_ENSUREVISIBLE: u32 = 0x1013;
 pub(crate) const LVM_GETITEMRECT: u32 = 0x100E;
+pub(crate) const LVM_HITTEST: u32 = 0x1012;
 pub(crate) const LVM_SETEMPTYTEXT: u32 = 0x10B0;
 pub(crate) const LVIR_BOUNDS: i32 = 0;
+pub(crate) const LVHT_ONITEMSTATEICON: u32 = 0x0008;
 
 pub(crate) const LVS_EX_FULLROWSELECT: u32 = 0x0000_0020;
 pub(crate) const LVS_EX_CHECKBOXES: u32 = 0x0000_0004;
@@ -79,8 +81,11 @@ pub(crate) const DC_HASDEFID: u32 = 0x534B;
 pub(crate) const CB_ADDSTRING: u32 = 0x0143;
 pub(crate) const CB_RESETCONTENT: u32 = 0x014B;
 pub(crate) const CB_GETCURSEL: u32 = 0x0147;
+pub(crate) const CB_GETLBTEXT: u32 = 0x0148;
+pub(crate) const CB_GETLBTEXTLEN: u32 = 0x0149;
 pub(crate) const CB_SETCURSEL: u32 = 0x014E;
 pub(crate) const CB_GETDROPPEDSTATE: u32 = 0x0157;
+pub(crate) const CB_SETEDITSEL: u32 = 0x0142;
 pub(crate) const CBN_SELCHANGE: u32 = 1;
 pub(crate) const CBN_EDITCHANGE: u32 = 5;
 

@@ -3,7 +3,8 @@
 mod parser;
 
 use std::collections::HashSet;
-use std::fs;
+use std::fs::File;
+use std::io::Read;
 use std::path::Path;
 
 use thiserror::Error;
@@ -103,11 +104,24 @@ pub struct DuplicateAnalysis {
 
 /// `.vcf` ファイルを UTF-8 として読み込みパースする（UTF-8 BOM 自動除去・32 MiB 上限）。
 pub fn parse_vcard_file(path: &Path) -> Result<VCardParseReport, VCardImportError> {
-    let meta = fs::metadata(path)?;
-    if meta.len() > MAX_VCARD_FILE_BYTES {
+    let file = File::open(path)?;
+    if let Ok(meta) = file.metadata()
+        && meta.len() > MAX_VCARD_FILE_BYTES
+    {
         return Err(VCardImportError::FileTooLarge);
     }
-    let bytes = fs::read(path)?;
+    parse_vcard_reader_with_limit(file, MAX_VCARD_FILE_BYTES)
+}
+
+fn parse_vcard_reader_with_limit<R: Read>(
+    reader: R,
+    max_bytes: u64,
+) -> Result<VCardParseReport, VCardImportError> {
+    let mut bytes = Vec::new();
+    reader.take(max_bytes + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > max_bytes {
+        return Err(VCardImportError::FileTooLarge);
+    }
     let text = std::str::from_utf8(&bytes).map_err(|_| VCardImportError::InvalidUtf8)?;
     let without_bom = text.strip_prefix('\u{FEFF}').unwrap_or(text);
     Ok(parse_vcard_str(without_bom))
@@ -265,7 +279,7 @@ fn parse_single_card(lines: &[String], report: &mut VCardParseReport) {
                 if let Some(v) = decode_scalar_value(&prop) {
                     let t = trim_and_sanitize(&v);
                     if !t.is_empty() {
-                        let prio = if prop.has_param_token("PREF") { 0 } else { 1 };
+                        let prio = prop.pref_rank().unwrap_or(101);
                         emails.push((prio, t));
                     }
                 }
@@ -274,12 +288,12 @@ fn parse_single_card(lines: &[String], report: &mut VCardParseReport) {
                 if let Some(v) = decode_scalar_value(&prop) {
                     let t = trim_and_sanitize(&v);
                     if !t.is_empty() {
-                        let prio = if prop.has_param_token("PREF") {
-                            0
+                        let prio = if let Some(rank) = prop.pref_rank() {
+                            rank
                         } else if prop.has_param_token("CELL") || prop.has_param_token("VOICE") {
-                            1
+                            101
                         } else {
-                            2
+                            102
                         };
                         phones.push((prio, t));
                     }
@@ -289,12 +303,12 @@ fn parse_single_card(lines: &[String], report: &mut VCardParseReport) {
                 if let Some(parts) = decode_structured_value(&prop) {
                     let has_any = parts.iter().any(|s| !trim_and_sanitize(s).is_empty());
                     if has_any {
-                        let prio = if prop.has_param_token("PREF") {
-                            0
+                        let prio = if let Some(rank) = prop.pref_rank() {
+                            rank
                         } else if prop.has_param_token("HOME") {
-                            1
+                            101
                         } else {
-                            2
+                            102
                         };
                         addresses.push((prio, parts));
                     }
@@ -382,11 +396,16 @@ fn parse_single_card(lines: &[String], report: &mut VCardParseReport) {
             .unwrap_or_default();
 
         if !ext.is_empty() {
-            street = trim_and_sanitize(&raw_street);
+            street = raw_street
+                .split(['\r', '\n'])
+                .map(trim_and_sanitize)
+                .filter(|s| !s.is_empty())
+                .collect::<Vec<_>>()
+                .join(" ");
             building = ext;
         } else if raw_street.contains('\n') {
             let mut segs = raw_street
-                .split('\n')
+                .split(['\r', '\n'])
                 .map(trim_and_sanitize)
                 .filter(|s| !s.is_empty());
             street = segs.next().unwrap_or_default();
@@ -412,9 +431,13 @@ fn parse_single_card(lines: &[String], report: &mut VCardParseReport) {
 }
 
 fn normalized_phone_digits(phone: &str) -> String {
-    phone
+    normalize_for_search_and_sort(phone)
         .chars()
-        .filter(|c| c.is_ascii_digit() || *c == '+')
+        .filter_map(|c| match c {
+            '0'..='9' | '+' => Some(c),
+            '＋' => Some('+'),
+            _ => None,
+        })
         .collect()
 }
 
@@ -634,19 +657,19 @@ mod tests {
         bytes.extend_from_slice(
             b"BEGIN:VCARD\r\nVERSION:3.0\r\nN:\xE4\xBD\x90\xE8\x97\xA4;;;\r\nEND:VCARD\r\n",
         );
-        fs::write(&ok_path, bytes).expect("write bom vcf");
+        std::fs::write(&ok_path, bytes).expect("write bom vcf");
         let rep = parse_vcard_file(&ok_path).expect("parse bom vcf");
         assert_eq!(rep.entries.len(), 1);
         assert_eq!(rep.entries[0].last_name, "佐藤");
-        let _ = fs::remove_file(&ok_path);
+        let _ = std::fs::remove_file(&ok_path);
 
         let bad_path = dir.join(format!("qc_imp_bad_{}.vcf", new_uuid_v4()));
-        fs::write(&bad_path, [0xFF, 0xFE, 0x80]).expect("write bad bytes");
+        std::fs::write(&bad_path, [0xFF, 0xFE, 0x80]).expect("write bad bytes");
         assert!(matches!(
             parse_vcard_file(&bad_path),
             Err(VCardImportError::InvalidUtf8)
         ));
-        let _ = fs::remove_file(&bad_path);
+        let _ = std::fs::remove_file(&bad_path);
 
         let missing_path = dir.join(format!("qc_imp_missing_{}.vcf", new_uuid_v4()));
         assert!(matches!(
@@ -678,5 +701,55 @@ mod tests {
         assert_eq!(d.city, "下関市");
         assert_eq!(d.street, "中央町4-5");
         assert_eq!(d.building, "マンション303");
+    }
+
+    #[test]
+    fn test_vcard_qp_folded_backslash_pref_rank_and_fullwidth_phone_dedup() {
+        // 1) 折り返し継続行末尾の QP ソフト改行と =5C バックスラッシュ保持
+        // 2) vCard 4.0 PREF=2 vs PREF=3 の数値優先順
+        // 3) 拡張住所あり＋番地内改行のスペース連結
+        let vcf = concat!(
+            "BEGIN:VCARD\r\n",
+            "VERSION:2.1\r\n",
+            "N;CHARSET=UTF-8;ENCODING=QUOTED-PRINTABLE:\r\n",
+            " =E5=B1=B1=\r\n",
+            "=E7=94=B0=5C=E9=83=A8;=E5=A4=AA=E9=83=8E;;;\r\n",
+            "EMAIL;PREF=3:third@example.com\r\n",
+            "EMAIL;PREF=2:second@example.com\r\n",
+            "TEL:０９０－１２３４－５６７８\r\n",
+            "ADR;TYPE=HOME:;テストビル3F;1丁目\\n2番地;下関市;山口県;750-0001;日本\r\n",
+            "END:VCARD\r\n"
+        );
+        let report = parse_vcard_str(vcf);
+        assert_eq!(report.entries.len(), 1);
+        let d = &report.entries[0];
+        assert_eq!(d.last_name, "山田\\部");
+        assert_eq!(d.first_name, "太郎");
+        assert_eq!(d.email, "second@example.com");
+        assert_eq!(d.street, "1丁目 2番地");
+        assert_eq!(d.building, "テストビル3F");
+
+        // 全角電話番号でも重複判定が一致する
+        let existing = vec![Contact {
+            last_name: "山田\\部".into(),
+            first_name: "太郎".into(),
+            email: "second@example.com".into(),
+            phone: "090-1234-5678".into(),
+            ..Default::default()
+        }];
+        let dup = analyze_duplicates(&existing, &report.entries);
+        assert_eq!(dup.duplicate_count, 1);
+        assert_eq!(dup.unique_count, 0);
+    }
+
+    #[test]
+    fn test_parse_vcard_reader_enforces_byte_limit() {
+        let payload = b"BEGIN:VCARD\r\nVERSION:3.0\r\nN:A;;;\r\nEND:VCARD\r\n";
+        let ok = parse_vcard_reader_with_limit(&payload[..], payload.len() as u64)
+            .expect("exact limit should succeed");
+        assert_eq!(ok.entries.len(), 1);
+
+        let too_big = parse_vcard_reader_with_limit(&payload[..], (payload.len() - 1) as u64);
+        assert!(matches!(too_big, Err(VCardImportError::FileTooLarge)));
     }
 }

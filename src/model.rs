@@ -181,27 +181,16 @@ impl AddressBook {
     /// 予約カテゴリー `uncategorized` を先頭（order=0）へ補完・固定し、
     /// 空/重複 ID および孤立連絡先を安全に修復する。
     pub fn normalize_integrity(&mut self) {
-        if let Some(pos) = self
-            .categories
-            .iter()
-            .position(|c| c.id == UNCATEGORIZED_ID)
-        {
-            let mut uncat = self.categories.remove(pos);
-            uncat.name = UNCATEGORIZED_NAME.to_string();
-            uncat.order = 0;
-            self.categories.sort_by_key(|c| c.order);
-            self.categories.insert(0, uncat);
-        } else {
-            self.categories.sort_by_key(|c| c.order);
-            self.categories.insert(
-                0,
-                Category {
-                    id: UNCATEGORIZED_ID.to_string(),
-                    name: UNCATEGORIZED_NAME.to_string(),
-                    order: 0,
-                },
-            );
-        }
+        self.categories.retain(|c| c.id != UNCATEGORIZED_ID);
+        self.categories.sort_by_key(|c| c.order);
+        self.categories.insert(
+            0,
+            Category {
+                id: UNCATEGORIZED_ID.to_string(),
+                name: UNCATEGORIZED_NAME.to_string(),
+                order: 0,
+            },
+        );
 
         let mut seen_cat_ids = std::collections::HashSet::with_capacity(self.categories.len());
         for (idx, cat) in self.categories.iter_mut().enumerate() {
@@ -219,9 +208,12 @@ impl AddressBook {
                 }
                 cat.id = fresh;
             }
-            if cat.name.trim().is_empty() {
-                cat.name = format!("カテゴリー {idx}");
-            }
+            let sanitized_name = crate::validation::trim_and_sanitize(&cat.name);
+            cat.name = if sanitized_name.is_empty() {
+                format!("カテゴリー {idx}")
+            } else {
+                sanitized_name
+            };
             cat.order = idx as i32;
             seen_cat_ids.insert(cat.id.clone());
         }
@@ -366,6 +358,8 @@ pub fn now_iso8601_local() -> String {
     use windows_sys::Win32::Foundation::SYSTEMTIME;
     use windows_sys::Win32::System::SystemInformation::GetLocalTime;
     use windows_sys::Win32::System::Time::{GetTimeZoneInformation, TIME_ZONE_INFORMATION};
+    const TIME_ZONE_ID_UNKNOWN: u32 = 0;
+    const TIME_ZONE_ID_STANDARD: u32 = 1;
     const TIME_ZONE_ID_DAYLIGHT: u32 = 2;
 
     unsafe {
@@ -374,10 +368,11 @@ pub fn now_iso8601_local() -> String {
         let mut tzi: TIME_ZONE_INFORMATION = core::mem::zeroed();
         let tz_id = GetTimeZoneInformation(&raw mut tzi);
         // Windows の Bias は UTC = local + Bias（分）なので、ISO 8601 のオフセットは符号反転
-        let bias = if tz_id == TIME_ZONE_ID_DAYLIGHT {
-            tzi.Bias + tzi.DaylightBias
-        } else {
-            tzi.Bias + tzi.StandardBias
+        let bias = match tz_id {
+            TIME_ZONE_ID_DAYLIGHT => tzi.Bias + tzi.DaylightBias,
+            TIME_ZONE_ID_STANDARD => tzi.Bias + tzi.StandardBias,
+            TIME_ZONE_ID_UNKNOWN => tzi.Bias,
+            _ => 0,
         };
         let offset_minutes = -bias;
         format_iso8601(
@@ -563,5 +558,36 @@ mod tests {
             book.contacts.iter().map(|c| c.id.as_str()).collect();
         assert_eq!(contact_ids.len(), 3);
         assert!(book.contacts.iter().all(|c| !c.id.is_empty()));
+    }
+
+    #[test]
+    fn test_normalize_integrity_deduplicates_uncategorized_and_sanitizes_cat_name() {
+        let mut book = AddressBook {
+            schema_version: 1,
+            categories: vec![
+                Category {
+                    id: UNCATEGORIZED_ID.into(),
+                    name: "改変名".into(),
+                    order: 5,
+                },
+                Category {
+                    id: UNCATEGORIZED_ID.into(),
+                    name: "重複未分類".into(),
+                    order: 1,
+                },
+                Category {
+                    id: "work".into(),
+                    name: "　仕事\r\n部門  ".into(),
+                    order: 2,
+                },
+            ],
+            contacts: Vec::new(),
+        };
+        book.normalize_integrity();
+        assert_eq!(book.categories.len(), 2);
+        assert_eq!(book.categories[0].id, UNCATEGORIZED_ID);
+        assert_eq!(book.categories[0].name, UNCATEGORIZED_NAME);
+        assert_eq!(book.categories[1].id, "work");
+        assert_eq!(book.categories[1].name, "仕事部門");
     }
 }

@@ -178,7 +178,10 @@ unsafe extern "system" fn import_wnd_proc(
             DM_GETDEFID => ((DC_HASDEFID as usize) << 16 | (ID_IMPORT as usize)) as LRESULT,
             WM_COMMAND => {
                 let id = loword(w_param);
-                if let Some(st_ptr) = get_modal_data::<ImportDialogState>(hwnd) {
+                let code = hiword(w_param) as u32;
+                if code == BN_CLICKED
+                    && let Some(st_ptr) = get_modal_data::<ImportDialogState>(hwnd)
+                {
                     let st = &mut *st_ptr;
                     if id == ID_IMPORT {
                         let sel = SendMessageW(st.hwnd_cat_combo, CB_GETCURSEL, 0, 0);

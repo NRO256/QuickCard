@@ -97,6 +97,23 @@ pub(in crate::ui::window) fn action_edit_contact(hwnd: HWND) {
             .unwrap_or_default();
     let result = show_contact_dialog(hwnd, &cats, &existing.category_id, Some(&existing));
     if let Some(valid) = result {
+        let unchanged = existing.category_id == valid.category_id
+            && existing.last_name == valid.last_name
+            && existing.first_name == valid.first_name
+            && existing.last_name_kana == valid.last_name_kana
+            && existing.first_name_kana == valid.first_name_kana
+            && existing.email == valid.email
+            && existing.phone == valid.phone
+            && existing.postal_code == valid.postal_code
+            && existing.prefecture == valid.prefecture
+            && existing.city == valid.city
+            && existing.street == valid.street
+            && existing.building == valid.building;
+        if unchanged {
+            refresh_status_only(Some("変更はありませんでした。"), true);
+            restore_list_focus();
+            return;
+        }
         let target_id = existing.id.clone();
         let target_cat = valid.category_id.clone();
         let now = now_iso8601_local();
@@ -167,7 +184,9 @@ pub(in crate::ui::window) fn action_delete_contact(hwnd: HWND) {
         return;
     };
     let name = target.display_name();
-    let msg = format!("連絡先「{name}」を削除しますか？\r\nこの操作は元に戻せません。");
+    let msg = format!(
+        "連絡先「{name}」を削除しますか？\r\n（削除後も「編集 → 元に戻す」で復元できます）"
+    );
     if !confirm_yes_no_default_no(hwnd, "削除の確認", &msg) {
         restore_list_focus();
         return;
@@ -335,6 +354,22 @@ pub(in crate::ui::window) fn action_bulk_move_category(hwnd: HWND) {
         return;
     }
     if let Some(dest_id) = show_bulk_move_dialog(hwnd, &cats, total, hidden) {
+        let already_same = with_state(|s| {
+            let dest_name = s.book.category_name(&dest_id).to_string();
+            let all_same = s
+                .book
+                .contacts
+                .iter()
+                .filter(|c| ids_to_move.contains(&c.id))
+                .all(|c| c.category_id == dest_id);
+            (all_same, dest_name)
+        });
+        if let Some((true, dest_name)) = already_same {
+            let msg = format!("チェック済みの連絡先はすでに「{dest_name}」に所属しています。");
+            refresh_status_only(Some(&msg), true);
+            restore_list_focus();
+            return;
+        }
         let now = now_iso8601_local();
         if try_commit_book_change(hwnd, "カテゴリーの一括変更", |book| {
             for c in &mut book.contacts {

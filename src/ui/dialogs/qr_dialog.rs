@@ -76,7 +76,7 @@ fn regenerate_qr(hwnd: HWND, st: &mut QrDialogState<'_>, notify: bool) {
     let info = format_qr_info_text(st.contact, st.include_address, st.ecc, &st.qr_result);
     set_window_text(st.hwnd_info_edit, &info);
     unsafe {
-        InvalidateRect(hwnd, &raw const st.canvas_rect, 1);
+        InvalidateRect(hwnd, &raw const st.canvas_rect, 0);
     }
     if notify {
         let msg = match &st.qr_result {
@@ -246,12 +246,25 @@ unsafe fn draw_canvas_message(
         area.left += 16;
         area.right -= 16;
         with_wide(msg, |p| {
+            let mut calc_rc = area;
+            let text_h = DrawTextW(
+                hdc,
+                p,
+                -1,
+                &raw mut calc_rc,
+                DT_CENTER | DT_WORDBREAK | DT_NOPREFIX | DT_CALCRECT,
+            );
+            let avail_h = (area.bottom - area.top).max(0);
+            if text_h > 0 && text_h < avail_h {
+                area.top += (avail_h - text_h) / 2;
+                area.bottom = area.top + text_h;
+            }
             DrawTextW(
                 hdc,
                 p,
                 -1,
                 &raw mut area,
-                DT_CENTER | DT_VCENTER | DT_WORDBREAK | DT_NOPREFIX,
+                DT_CENTER | DT_WORDBREAK | DT_NOPREFIX,
             );
         });
         if !old_font.is_null() {
@@ -402,7 +415,7 @@ unsafe extern "system" fn qr_wnd_proc(
                         QrEccLevel::M
                     };
                     regenerate_qr(hwnd, st, true);
-                } else if id == ID_CLOSE {
+                } else if id == ID_CLOSE && code == BN_CLICKED {
                     st.done.set(true);
                 }
                 0

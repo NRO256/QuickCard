@@ -154,12 +154,16 @@ pub fn clamp_rect_to_work_area(
 ) -> (i32, i32, i32, i32) {
     let (x, y, w, h) = rect;
     let (work_left, work_top, work_right, work_bottom) = work_area;
-    let max_w = (work_right - work_left).max(320);
-    let max_h = (work_bottom - work_top).max(240);
+    let avail_w = (work_right - work_left).max(0);
+    let avail_h = (work_bottom - work_top).max(0);
+    let max_w = avail_w.max(320);
+    let max_h = avail_h.max(240);
     let clamped_w = w.clamp(320.min(max_w), max_w);
     let clamped_h = h.clamp(240.min(max_h), max_h);
-    let clamped_x = x.clamp(work_left, work_right - clamped_w);
-    let clamped_y = y.clamp(work_top, work_bottom - clamped_h);
+    let max_x = (work_right - clamped_w).max(work_left);
+    let max_y = (work_bottom - clamped_h).max(work_top);
+    let clamped_x = x.clamp(work_left, max_x);
+    let clamped_y = y.clamp(work_top, max_y);
     (clamped_x, clamped_y, clamped_w, clamped_h)
 }
 
@@ -219,5 +223,9 @@ mod tests {
         // 右端超過
         let (x2, y2, w2, h2) = clamp_rect_to_work_area((-200, 800, 960, 640), (-1920, 0, 0, 1040));
         assert_eq!((x2, y2, w2, h2), (-960, 400, 960, 640));
+
+        // 極小・異常ワークエリアでもパニックせず work_left/work_top 基準に収める
+        let (x3, y3, w3, h3) = clamp_rect_to_work_area((500, 500, 960, 640), (10, 20, 110, 120));
+        assert_eq!((x3, y3, w3, h3), (10, 20, 320, 240));
     }
 }

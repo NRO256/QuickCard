@@ -146,7 +146,7 @@ pub fn write_vcard_file(path: &Path, content: &str) -> Result<(), std::io::Error
 }
 
 fn is_windows_reserved_device_name(name: &str) -> bool {
-    let base = name.split('.').next().unwrap_or(name);
+    let base = name.split('.').next().unwrap_or(name).trim_end_matches(' ');
     let upper = base.to_ascii_uppercase();
     matches!(
         upper.as_str(),
@@ -299,6 +299,8 @@ mod tests {
         assert_eq!(sanitize_filename("CON"), "_CON");
         assert_eq!(sanitize_filename("nul"), "_nul");
         assert_eq!(sanitize_filename("Com1.txt"), "_Com1.txt");
+        assert_eq!(sanitize_filename("CON .txt"), "_CON .txt");
+        assert_eq!(sanitize_filename("AUX   .vcf"), "_AUX   .vcf");
         assert_eq!(sanitize_filename("LPT9"), "_LPT9");
         assert_eq!(sanitize_filename("CONTEST"), "CONTEST");
         let c = Contact {

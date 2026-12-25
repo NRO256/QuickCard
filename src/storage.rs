@@ -92,10 +92,16 @@ pub fn save_contacts(path: &Path, book: &AddressBook) -> Result<(), StorageError
 }
 
 pub(crate) fn write_and_sync(path: &Path, bytes: &[u8]) -> Result<(), std::io::Error> {
-    let mut f = File::create(path)?;
-    f.write_all(bytes)?;
-    f.sync_all()?;
-    Ok(())
+    let res = (|| -> Result<(), std::io::Error> {
+        let mut f = File::create(path)?;
+        f.write_all(bytes)?;
+        f.sync_all()?;
+        Ok(())
+    })();
+    if res.is_err() {
+        let _ = fs::remove_file(path);
+    }
+    res
 }
 
 pub(crate) fn append_ext(path: &Path, suffix: &str) -> PathBuf {
@@ -112,7 +118,8 @@ pub(crate) fn atomic_replace_with_retry(src: &Path, dst: &Path) -> Result<(), St
             Ok(()) => return Ok(()),
             Err((code, msg)) => {
                 last_err = msg;
-                let retryable = code == 32 || code == 5; // ERROR_SHARING_VIOLATION / ERROR_ACCESS_DENIED
+                // ERROR_ACCESS_DENIED (5) / ERROR_SHARING_VIOLATION (32) / ERROR_LOCK_VIOLATION (33)
+                let retryable = code == 32 || code == 33 || code == 5;
                 if !retryable || attempt == 3 {
                     break;
                 }
@@ -278,6 +285,25 @@ mod tests {
     fn test_check_dir_writable() {
         let dir = make_temp_dir("writable");
         assert!(check_dir_writable(&dir));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_write_and_sync_error_leaves_no_orphan_file() {
+        let dir = make_temp_dir("write_err");
+        // 存在しない親ディレクトリ配下への書き込み失敗時
+        let bad_path = dir.join("no_such_subdir").join("contacts.json.tmp");
+        assert!(write_and_sync(&bad_path, b"test").is_err());
+        assert!(!bad_path.exists());
+
+        // 置換先がディレクトリのため保存が失敗しても .tmp が残存しないこと
+        let target_is_dir = dir.join("contacts_dir_conflict");
+        fs::create_dir(&target_is_dir).unwrap();
+        let book = AddressBook::new_default();
+        assert!(save_contacts(&target_is_dir, &book).is_err());
+        assert!(!append_ext(&target_is_dir, ".tmp").exists());
+        assert!(!append_ext(&append_ext(&target_is_dir, ".bak"), ".tmp").exists());
+
         let _ = fs::remove_dir_all(&dir);
     }
 }

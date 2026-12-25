@@ -17,7 +17,7 @@ use windows_sys::Win32::Graphics::Gdi::{
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Controls::{
     DRAWITEMSTRUCT, ICC_BAR_CLASSES, ICC_LISTVIEW_CLASSES, INITCOMMONCONTROLSEX,
-    InitCommonControlsEx, LVCOLUMNW, NMHDR, NMLISTVIEW,
+    InitCommonControlsEx, LVCOLUMNW, LVHITTESTINFO, NMHDR, NMITEMACTIVATE, NMLISTVIEW,
 };
 use windows_sys::Win32::UI::HiDpi::GetDpiForSystem;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
@@ -26,14 +26,14 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, DrawMenuBar, GetClientRect,
-    GetCursorPos, GetMessageW, GetWindowPlacement, GetWindowRect, IDC_ARROW, IsDialogMessageW,
-    KillTimer, LoadCursorW, MINMAXINFO, MSG, MoveWindow, PostQuitMessage, RegisterClassExW,
-    SendMessageW, SetForegroundWindow, SetMenu, SetTimer, ShowWindow, TranslateMessage,
-    WINDOWPLACEMENT, WM_CHAR, WM_CLOSE, WM_COMMAND, WM_CONTEXTMENU, WM_CREATE, WM_CTLCOLORBTN,
-    WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC, WM_DESTROY, WM_DPICHANGED, WM_DRAWITEM,
-    WM_ERASEBKGND, WM_GETMINMAXINFO, WM_KEYDOWN, WM_NCDESTROY, WM_NOTIFY, WM_SETICON,
-    WM_SETTINGCHANGE, WM_SIZE, WM_SYSCOLORCHANGE, WM_TIMER, WNDCLASSEXW, WS_CHILD, WS_CLIPCHILDREN,
-    WS_CLIPSIBLINGS, WS_OVERLAPPEDWINDOW, WS_TABSTOP, WS_VISIBLE,
+    GetCursorPos, GetLastActivePopup, GetMessageW, GetWindowPlacement, GetWindowRect, IDC_ARROW,
+    IsDialogMessageW, IsIconic, KillTimer, LoadCursorW, MINMAXINFO, MSG, MoveWindow,
+    PostQuitMessage, RegisterClassExW, SendMessageW, SetForegroundWindow, SetMenu, SetTimer,
+    ShowWindow, TranslateMessage, WINDOWPLACEMENT, WM_CHAR, WM_CLOSE, WM_COMMAND, WM_CONTEXTMENU,
+    WM_CREATE, WM_CTLCOLORBTN, WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC, WM_DESTROY,
+    WM_DPICHANGED, WM_DRAWITEM, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_KEYDOWN, WM_NCDESTROY,
+    WM_NOTIFY, WM_SETICON, WM_SETTINGCHANGE, WM_SIZE, WM_SYSCOLORCHANGE, WM_TIMER, WNDCLASSEXW,
+    WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_OVERLAPPEDWINDOW, WS_TABSTOP, WS_VISIBLE,
 };
 
 use quickcard::config::{
@@ -43,7 +43,9 @@ use quickcard::config::{
 use quickcard::filter::ALL_CATEGORIES_ID;
 use quickcard::model::{SortKey, SortOrder};
 
-use self::actions::{action_check_all_visible, action_edit_contact, action_set_sort};
+use self::actions::{
+    action_check_all_visible, action_edit_contact, action_set_sort, persist_config_if_writable,
+};
 use self::menu::{build_menu_bar, dispatch_command, show_context_menu, sync_menu_states};
 use self::view::{
     empty_list_message, focused_list_row, refresh_category_combo, refresh_list_and_status,
@@ -208,7 +210,28 @@ fn save_window_config_on_close(hwnd: HWND) {
             let maximized =
                 wp.showCmd == SW_SHOWMAXIMIZED as u32 || (wp.flags & WPF_RESTORETOMAXIMIZED) != 0;
             cfg.window.maximized = maximized;
-            let rc = wp.rcNormalPosition;
+            let mut rc = wp.rcNormalPosition;
+            if wp.showCmd == SW_SHOWNORMAL as u32 {
+                // 通常表示時はスクリーン座標をそのまま保存し、上/左タスクバー環境でのドリフトを防ぐ
+                let mut wr: RECT = core::mem::zeroed();
+                if GetWindowRect(hwnd, &raw mut wr) != 0 {
+                    rc = wr;
+                }
+            } else {
+                // 最小化・最大化時の rcNormalPosition はワークスペース座標のため、
+                // モニターのワークエリア原点オフセットを加算してスクリーン座標へ補正する
+                let hmon = MonitorFromRect(&raw const rc, MONITOR_DEFAULTTONEAREST);
+                let mut mi: MONITORINFO = core::mem::zeroed();
+                mi.cbSize = core::mem::size_of::<MONITORINFO>() as u32;
+                if GetMonitorInfoW(hmon, &raw mut mi) != 0 {
+                    let dx = mi.rcWork.left - mi.rcMonitor.left;
+                    let dy = mi.rcWork.top - mi.rcMonitor.top;
+                    rc.left += dx;
+                    rc.right += dx;
+                    rc.top += dy;
+                    rc.bottom += dy;
+                }
+            }
             cfg.window.x = Some(rc.left);
             cfg.window.y = Some(rc.top);
             cfg.window.width_dip = unscale_dpi(rc.right - rc.left, dpi);
@@ -241,7 +264,9 @@ unsafe extern "system" fn search_edit_subclass_proc(
         }
         if msg == WM_GETDLGCODE && l_param != 0 {
             let m = &*(l_param as *const MSG);
+            let shift = (GetKeyState(VK_SHIFT as i32) as u16 & 0x8000) != 0;
             if m.message == WM_KEYDOWN
+                && !shift
                 && (m.wParam == VK_RETURN as usize
                     || m.wParam == VK_ESCAPE as usize
                     || m.wParam == VK_DOWN as usize)
@@ -249,18 +274,19 @@ unsafe extern "system" fn search_edit_subclass_proc(
                 return DefSubclassProc(hwnd, msg, w_param, l_param) | DLGC_WANTMESSAGE;
             }
         }
-        if msg == WM_CHAR && w_param == 0x01 {
-            // Ctrl+A ビープ音抑止
+        if msg == WM_CHAR && (w_param == 0x01 || w_param == 0x0D || w_param == 0x1B) {
+            // Ctrl+A / Enter / Esc の単一行 EDIT ビープ音抑止
             return 0;
         }
         if msg == WM_KEYDOWN {
             let ctrl = (GetKeyState(VK_CONTROL as i32) as u16 & 0x8000) != 0;
             let alt = (GetKeyState(VK_MENU as i32) as u16 & 0x8000) != 0;
-            if ctrl && !alt && w_param == b'A' as usize {
+            let shift = (GetKeyState(VK_SHIFT as i32) as u16 & 0x8000) != 0;
+            if ctrl && !alt && !shift && w_param == b'A' as usize {
                 SendMessageW(hwnd, EM_SETSEL, 0, -1);
                 return 0;
             }
-            if w_param == VK_ESCAPE as usize {
+            if !ctrl && !alt && !shift && w_param == VK_ESCAPE as usize {
                 let cur_text = get_window_text(hwnd);
                 let had_query = with_state(|s| !s.search_query.is_empty()).unwrap_or(false);
                 if cur_text.is_empty() && !had_query {
@@ -276,7 +302,11 @@ unsafe extern "system" fn search_edit_subclass_proc(
                 refresh_list_and_status(None, true);
                 return 0;
             }
-            if w_param == VK_RETURN as usize || w_param == VK_DOWN as usize {
+            if !ctrl
+                && !alt
+                && !shift
+                && (w_param == VK_RETURN as usize || w_param == VK_DOWN as usize)
+            {
                 // デバウンス未反映の入力があれば先に確定させてからリストへ移動する
                 let cur_text = get_window_text(hwnd);
                 let needs_flush = with_state(|s| s.search_query != cur_text).unwrap_or(false);
@@ -288,8 +318,20 @@ unsafe extern "system" fn search_edit_subclass_proc(
                     refresh_list_and_status(None, true);
                 }
                 let has_rows = with_state(|s| !s.visible_indices.is_empty()).unwrap_or(false);
-                if has_rows && let Some(list) = with_ui(|u| u.hwnd_list) {
-                    SetFocus(list);
+                if has_rows {
+                    if let Some(list) = with_ui(|u| u.hwnd_list) {
+                        SetFocus(list);
+                    }
+                } else if !needs_flush && let Some(main) = with_ui(|u| u.hwnd_main) {
+                    let msg = with_state(|s| {
+                        empty_list_message(
+                            s.book.contacts.len(),
+                            !s.search_query.trim().is_empty(),
+                            s.missing_filter,
+                        )
+                    })
+                    .unwrap_or("検索条件に一致する連絡先がありません。");
+                    super::uia::announce(main, msg);
                 }
                 return 0;
             }
@@ -519,7 +561,18 @@ unsafe fn handle_wm_notify(hwnd: HWND, l_param: LPARAM) -> Option<LRESULT> {
                 .unwrap_or(SortOrder::Asc);
                 action_set_sort(key, next_order);
             }
-        } else if nm.code == NM_DBLCLK || nm.code == NM_RETURN {
+        } else if nm.code == NM_DBLCLK {
+            let nmia = &*(l_param as *const NMITEMACTIVATE);
+            if nmia.iItem >= 0 {
+                // チェックボックスの連続クリックで編集ダイアログが誤爆しないようヒットテストで除外する
+                let mut hti: LVHITTESTINFO = core::mem::zeroed();
+                hti.pt = nmia.ptAction;
+                let hit_row = SendMessageW(hwnd_list, LVM_HITTEST, 0, (&raw mut hti) as LPARAM);
+                if hit_row >= 0 && (hti.flags & LVHT_ONITEMSTATEICON) == 0 {
+                    action_edit_contact(hwnd);
+                }
+            }
+        } else if nm.code == NM_RETURN {
             action_edit_contact(hwnd);
         }
         None
@@ -597,8 +650,11 @@ unsafe extern "system" fn main_wnd_proc(
     let res = catch_unwind(AssertUnwindSafe(|| unsafe {
         let activate_msg = with_state(|s| s.activate_msg).unwrap_or(0);
         if activate_msg != 0 && msg == activate_msg {
-            ShowWindow(hwnd, SW_RESTORE);
-            SetForegroundWindow(hwnd);
+            if IsIconic(hwnd) != 0 {
+                ShowWindow(hwnd, SW_RESTORE);
+            }
+            let target = GetLastActivePopup(hwnd);
+            SetForegroundWindow(if !target.is_null() { target } else { hwnd });
             return 0;
         }
 
@@ -667,14 +723,17 @@ unsafe extern "system" fn main_wnd_proc(
                             s.config.view.last_category_id = new_cat;
                         });
                         refresh_list_and_status(None, true);
+                        persist_config_if_writable();
                     }
                     return 0;
                 }
-                if id == IDC_SEARCH_EDIT as u16 && code == EN_CHANGE {
-                    if SUPPRESS_SEARCH_CHANGE.with(Cell::get) {
-                        return 0;
+                if id == IDC_SEARCH_EDIT as u16 {
+                    if code == EN_CHANGE && !SUPPRESS_SEARCH_CHANGE.with(Cell::get) {
+                        SetTimer(hwnd, IDT_SEARCH_DEBOUNCE, SEARCH_DEBOUNCE_MS, None);
                     }
-                    SetTimer(hwnd, IDT_SEARCH_DEBOUNCE, SEARCH_DEBOUNCE_MS, None);
+                    return 0;
+                }
+                if id == IDC_CAT_COMBO as u16 {
                     return 0;
                 }
                 dispatch_command(hwnd, id);
@@ -753,6 +812,10 @@ unsafe extern "system" fn main_wnd_proc(
             }
             WM_DPICHANGED => handle_wm_dpi_changed(hwnd, w_param, l_param),
             WM_CLOSE => {
+                if with_state(|s| s.modal_open).unwrap_or(false) {
+                    return 0;
+                }
+                KillTimer(hwnd, IDT_SEARCH_DEBOUNCE);
                 save_window_config_on_close(hwnd);
                 DestroyWindow(hwnd);
                 0

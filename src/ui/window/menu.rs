@@ -411,8 +411,24 @@ pub(super) fn dispatch_command(hwnd: HWND, id: u16) {
         IDM_MISSING_PHONE => action_set_missing_filter(MissingFieldFilter::Phone),
         IDM_MISSING_KANA => action_set_missing_filter(MissingFieldFilter::Kana),
         IDM_MISSING_FIRST_NAME => action_set_missing_filter(MissingFieldFilter::FirstName),
-        IDM_HELP_PORTAL => action_open_url(hwnd, PORTAL_URL),
-        IDM_HELP_RELEASES => action_open_url(hwnd, RELEASES_URL),
+        IDM_HELP_PORTAL => {
+            if !action_open_url(hwnd, PORTAL_URL) {
+                crate::ui::helpers::show_error(
+                    hwnd,
+                    "起動エラー",
+                    "既定のブラウザーで公開ポータルサイトを開けませんでした。",
+                );
+            }
+        }
+        IDM_HELP_RELEASES => {
+            if !action_open_url(hwnd, RELEASES_URL) {
+                crate::ui::helpers::show_error(
+                    hwnd,
+                    "起動エラー",
+                    "既定のブラウザーでダウンロード・リリースページを開けませんでした。",
+                );
+            }
+        }
         IDM_HELP_ABOUT => action_about(hwnd),
         _ => {}
     }
