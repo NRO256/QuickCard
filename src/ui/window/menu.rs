@@ -45,6 +45,12 @@ pub(super) fn build_menu_bar() -> HMENU {
             "全件カンマ区切りエクスポート(&C)...\tCtrl+Shift+E",
         );
         AppendMenuW(file_menu, MF_SEPARATOR, 0, null());
+        append_str(
+            file_menu,
+            IDM_FILE_ENCRYPTION,
+            "パスワード暗号化の設定(&P)...",
+        );
+        AppendMenuW(file_menu, MF_SEPARATOR, 0, null());
         append_str(file_menu, IDM_FILE_EXIT, "終了(&X)\tAlt+F4");
         append_popup(menu, file_menu, "ファイル(&F)");
 
@@ -214,6 +220,7 @@ pub(super) fn sync_menu_states() {
 
     set_menu_enabled(hmenu, IDM_FILE_NEW, !read_only);
     set_menu_enabled(hmenu, IDM_FILE_IMPORT_VCARD, !read_only);
+    set_menu_enabled(hmenu, IDM_FILE_ENCRYPTION, !read_only);
     set_menu_enabled(hmenu, IDM_EDIT_UNDO, !read_only && can_undo);
     set_menu_enabled(hmenu, IDM_EDIT_REDO, !read_only && can_redo);
     set_menu_enabled(hmenu, IDM_EDIT_EDIT, !read_only && has_visible);
@@ -371,6 +378,7 @@ pub(super) fn dispatch_command(hwnd: HWND, id: u16) {
         IDM_FILE_EXPORT_VCARD => action_export_vcard(hwnd),
         IDM_FILE_EXPORT_ML => action_export_mailing_list(hwnd),
         IDM_FILE_EXPORT_CSV => action_export_csv(hwnd),
+        IDM_FILE_ENCRYPTION => action_configure_encryption(hwnd),
         IDM_FILE_EXIT => unsafe {
             SendMessageW(hwnd, WM_CLOSE, 0, 0);
         },

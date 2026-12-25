@@ -4,7 +4,7 @@ use std::path::Path;
 
 use crate::model::{AddressBook, Contact};
 
-pub const CSV_HEADERS: [&str; 12] = [
+pub const CSV_HEADERS: [&str; 13] = [
     "カテゴリー",
     "姓",
     "名",
@@ -17,6 +17,7 @@ pub const CSV_HEADERS: [&str; 12] = [
     "市区町村",
     "番地",
     "建物名",
+    "メモ",
 ];
 
 /// RFC 4180 準拠で 1 フィールドをカンマ区切り用にエスケープする。
@@ -29,7 +30,7 @@ pub fn escape_csv_field(value: &str) -> String {
     }
 }
 
-/// 連絡先一覧を 12 列ヘッダー付きのカンマ区切りテキスト（CRLF 改行）へ変換する。
+/// 連絡先一覧を 13 列ヘッダー付きのカンマ区切りテキスト（CRLF 改行）へ変換する。
 pub fn format_contacts_csv(book: &AddressBook, contacts: &[&Contact]) -> String {
     let mut out = String::new();
     out.push_str(&CSV_HEADERS.join(","));
@@ -49,6 +50,7 @@ pub fn format_contacts_csv(book: &AddressBook, contacts: &[&Contact]) -> String 
             c.city.as_str(),
             c.street.as_str(),
             c.building.as_str(),
+            c.memo.as_str(),
         ];
         for (i, f) in fields.iter().enumerate() {
             if i > 0 {
@@ -86,7 +88,7 @@ mod tests {
     }
 
     #[test]
-    fn test_format_contacts_csv_12_columns_and_escaping() {
+    fn test_format_contacts_csv_13_columns_and_escaping() {
         let mut book = AddressBook::new_default();
         book.categories.push(Category {
             id: "work".into(),
@@ -107,6 +109,7 @@ mod tests {
             city: "下関市".into(),
             street: "○○町1-2-3".into(),
             building: "ビル \"A\"".into(),
+            memo: "紹介, \"重要\"".into(),
             created_at: "2026-12-23T10:00:00+09:00".into(),
             updated_at: "2026-12-23T10:00:00+09:00".into(),
         };
@@ -125,13 +128,13 @@ mod tests {
         assert_eq!(lines.len(), 4); // ヘッダー + 2件 + 末尾空
         assert_eq!(
             lines[0],
-            "カテゴリー,姓,名,セイ,メイ,メールアドレス,電話番号,郵便番号,都道府県,市区町村,番地,建物名"
+            "カテゴリー,姓,名,セイ,メイ,メールアドレス,電話番号,郵便番号,都道府県,市区町村,番地,建物名,メモ"
         );
         assert_eq!(
             lines[1],
-            "\"仕事, 取引先\",山田,太郎,ヤマダ,タロウ,yamada@example.com,090-1234-5678,750-0001,山口県,下関市,○○町1-2-3,\"ビル \"\"A\"\"\""
+            "\"仕事, 取引先\",山田,太郎,ヤマダ,タロウ,yamada@example.com,090-1234-5678,750-0001,山口県,下関市,○○町1-2-3,\"ビル \"\"A\"\"\",\"紹介, \"\"重要\"\"\""
         );
-        assert_eq!(lines[2], "未分類,佐藤,,,,,,,,,,");
+        assert_eq!(lines[2], "未分類,佐藤,,,,,,,,,,,");
         assert_eq!(lines[3], "");
     }
 

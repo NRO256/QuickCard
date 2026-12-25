@@ -6,20 +6,27 @@ mod instance;
 mod ui;
 
 use std::collections::HashSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::ptr::null_mut;
 
+use windows_sys::Win32::Graphics::Gdi::DeleteObject;
+use windows_sys::Win32::UI::HiDpi::GetDpiForSystem;
+
 use quickcard::config::{CONFIG_FILE_NAME, load_config};
+use quickcard::crypto::EncryptionPassword;
 use quickcard::filter::ALL_CATEGORIES_ID;
 use quickcard::history::UndoHistory;
-use quickcard::model::MissingFieldFilter;
+use quickcard::model::{AddressBook, MissingFieldFilter};
 use quickcard::storage::{
-    CONTACTS_BAK_NAME, CONTACTS_FILE_NAME, check_dir_writable, load_contacts,
+    CONTACTS_BAK_NAME, CONTACTS_FILE_NAME, ContactsFileKind, check_dir_writable,
+    inspect_contacts_file, load_contacts,
 };
 
 use instance::{SingleInstanceGuard, main_window_class_name};
+use ui::dialogs::password::{UnlockOutcome, show_unlock_dialog};
 use ui::helpers::{show_error, show_warning};
 use ui::state::{APP_NAME, AppState};
+use ui::theme::{clear_paint_theme_and_destroy, create_ui_font, rebuild_paint_theme};
 use ui::window::run_main_window;
 
 fn exe_dir() -> PathBuf {
@@ -27,6 +34,55 @@ fn exe_dir() -> PathBuf {
         .ok()
         .and_then(|p| p.parent().map(|d| d.to_path_buf()))
         .unwrap_or_else(|| PathBuf::from("."))
+}
+
+fn show_fatal_load_error_and_exit(err_text: &str) -> ! {
+    let body = format!(
+        "{err_text}\r\n\r\nデータ保護のため QuickCard を終了します（既存ファイルは上書きしません）。\r\n直前のバックアップ（{CONTACTS_BAK_NAME}）がある場合は、手動でバックアップを複製して復旧してください。"
+    );
+    show_error(null_mut(), APP_NAME, &body);
+    std::process::exit(1);
+}
+
+/// 起動時のデータ読み込み（平文は直接読み込み、暗号化時はパスワード入力ダイアログで復号）。
+/// ユーザーがパスワード入力をキャンセルした場合は `None` を返す。
+fn load_startup_book(contacts_path: &Path) -> Option<(AddressBook, Option<EncryptionPassword>)> {
+    let kind = match inspect_contacts_file(contacts_path) {
+        Ok(k) => k,
+        Err(e) => show_fatal_load_error_and_exit(&e.to_string()),
+    };
+
+    match kind {
+        ContactsFileKind::Missing | ContactsFileKind::Plain => match load_contacts(contacts_path) {
+            Ok(book) => Some((book, None)),
+            Err(e) => show_fatal_load_error_and_exit(&e.to_string()),
+        },
+        ContactsFileKind::Encrypted => {
+            let sys_dpi = unsafe {
+                let d = GetDpiForSystem();
+                if d == 0 { 96 } else { d }
+            };
+            let font = create_ui_font(sys_dpi);
+            let _ = rebuild_paint_theme(font, sys_dpi);
+            let outcome = show_unlock_dialog(contacts_path);
+            clear_paint_theme_and_destroy();
+            if !font.is_null() {
+                unsafe {
+                    DeleteObject(font.cast());
+                }
+            }
+            match outcome {
+                UnlockOutcome::Unlocked(book, pw) => Some((book, Some(pw))),
+                UnlockOutcome::Cancelled => None,
+                UnlockOutcome::FatalError(err_text) => show_fatal_load_error_and_exit(&err_text),
+            }
+        }
+        ContactsFileKind::UnsupportedEncrypted => {
+            show_fatal_load_error_and_exit(
+                "未対応または破損した暗号化データ形式です。新しい版の QuickCard をご使用ください。",
+            );
+        }
+    }
 }
 
 fn main() {
@@ -51,16 +107,9 @@ fn main() {
         );
     }
 
-    // 住所録読み込み（破損・未対応バージョン時は既存ファイルを一切触らず即終了）
-    let book = match load_contacts(&contacts_path) {
-        Ok(b) => b,
-        Err(e) => {
-            let body = format!(
-                "{e}\r\n\r\nデータ保護のため QuickCard を終了します（既存ファイルは上書きしません）。\r\n直前のバックアップ（{CONTACTS_BAK_NAME}）がある場合は、手動でバックアップを複製して復旧してください。"
-            );
-            show_error(null_mut(), APP_NAME, &body);
-            std::process::exit(1);
-        }
+    // 住所録読み込み（暗号化時はパスワード入力、キャンセル時は無改変終了）
+    let Some((book, encryption_password)) = load_startup_book(&contacts_path) else {
+        return;
     };
 
     let config = load_config(&config_path);
@@ -75,11 +124,13 @@ fn main() {
         ALL_CATEGORIES_ID.to_string()
     };
 
+    let is_encrypted = encryption_password.is_some();
     let state = AppState {
         book,
         config,
         contacts_path,
         config_path,
+        encryption_password,
         read_only,
         activate_msg: guard.activate_msg,
         current_category_id,
@@ -88,10 +139,11 @@ fn main() {
         visible_indices: Vec::new(),
         checked_ids: HashSet::new(),
         status_parts: [String::new(), String::new(), String::new(), String::new()],
-        status_message: if read_only {
-            "読み取り専用モードで起動しました。".to_string()
-        } else {
-            "準備完了".to_string()
+        status_message: match (is_encrypted, read_only) {
+            (true, true) => "暗号化データを開きました（読み取り専用モード）。".to_string(),
+            (true, false) => "暗号化データのロックを解除しました。".to_string(),
+            (false, true) => "読み取り専用モードで起動しました。".to_string(),
+            (false, false) => "準備完了".to_string(),
         },
         history: UndoHistory::default(),
         modal_open: false,

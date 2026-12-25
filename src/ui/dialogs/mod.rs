@@ -5,4 +5,5 @@ pub(crate) mod export_vcard;
 pub(crate) mod import_vcard;
 pub(crate) mod mailing_list;
 pub(crate) mod modal;
+pub(crate) mod password;
 pub(crate) mod qr_dialog;

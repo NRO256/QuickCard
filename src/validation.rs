@@ -26,6 +26,7 @@ pub struct RawContactInput {
     pub city: String,
     pub street: String,
     pub building: String,
+    pub memo: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -42,6 +43,7 @@ pub struct ValidatedContactInput {
     pub city: String,
     pub street: String,
     pub building: String,
+    pub memo: String,
 }
 
 /// 前後の空白（ASCII 空白・全角空白）を除去し、制御文字（NUL・改行・タブ等）を除去する。
@@ -104,6 +106,7 @@ pub fn validate_contact_fields(
         city: trim_and_sanitize(&raw.city),
         street: trim_and_sanitize(&raw.street),
         building: trim_and_sanitize(&raw.building),
+        memo: trim_and_sanitize(&raw.memo),
     })
 }
 
@@ -317,11 +320,13 @@ mod tests {
         let ok = validate_contact_fields(&RawContactInput {
             last_name: "  佐藤　".into(),
             email: "  sato@example.com  ".into(),
+            memo: "　紹介者:\r\n田中様\t  ".into(),
             ..Default::default()
         })
         .expect("should succeed");
         assert_eq!(ok.last_name, "佐藤");
         assert_eq!(ok.email, "sato@example.com");
+        assert_eq!(ok.memo, "紹介者:田中様");
 
         assert_eq!(
             validate_contact_fields(&RawContactInput {

@@ -8,11 +8,13 @@ use windows_sys::Win32::Foundation::HWND;
 
 use quickcard::config::save_config;
 use quickcard::filter::ALL_CATEGORIES_ID;
-use quickcard::storage::save_contacts;
+use quickcard::storage::save_contacts_with_password;
 
 use super::view::{
     refresh_category_combo, refresh_list_and_status, refresh_status_only, restore_list_focus,
+    update_main_title,
 };
+use crate::ui::dialogs::password::{EncryptionAction, show_encryption_settings_dialog};
 use crate::ui::helpers::show_error;
 use crate::ui::state::*;
 use crate::ui::uia;
@@ -44,15 +46,19 @@ pub(super) fn try_commit_book_change(
         if s.read_only {
             return None;
         }
-        Some((s.contacts_path.clone(), s.book.clone()))
+        Some((
+            s.contacts_path.clone(),
+            s.book.clone(),
+            s.encryption_password.clone(),
+        ))
     })
     .flatten();
-    let Some((path, mut candidate)) = prep else {
+    let Some((path, mut candidate, password)) = prep else {
         return false;
     };
     let before = candidate.clone();
     mutate(&mut candidate);
-    match save_contacts(&path, &candidate) {
+    match save_contacts_with_password(&path, &candidate, password.as_ref(), false) {
         Ok(()) => {
             let _ = with_state_mut(|s| {
                 s.history.push(history_label, before);
@@ -109,12 +115,13 @@ fn apply_history_transition(hwnd: HWND, is_undo: bool) {
             s.contacts_path.clone(),
             label.to_string(),
             target_book.clone(),
+            s.encryption_password.clone(),
         ))
     });
     let Some(prep) = prep else {
         return;
     };
-    let (path, label, restored_book) = match prep {
+    let (path, label, restored_book, password) = match prep {
         Ok(v) => v,
         Err(msg) => {
             refresh_status_only(Some(msg), true);
@@ -122,7 +129,7 @@ fn apply_history_transition(hwnd: HWND, is_undo: bool) {
         }
     };
 
-    if let Err(e) = save_contacts(&path, &restored_book) {
+    if let Err(e) = save_contacts_with_password(&path, &restored_book, password.as_ref(), false) {
         show_error(
             hwnd,
             "保存エラー",
@@ -183,4 +190,67 @@ pub(in crate::ui::window) fn action_undo(hwnd: HWND) {
 
 pub(in crate::ui::window) fn action_redo(hwnd: HWND) {
     apply_history_transition(hwnd, false);
+}
+
+pub(in crate::ui::window) fn action_configure_encryption(hwnd: HWND) {
+    let Some(_mg) = ModalGuard::try_enter() else {
+        return;
+    };
+    let prep = with_state(|s| {
+        (
+            s.read_only,
+            s.contacts_path.clone(),
+            s.book.clone(),
+            s.encryption_password.clone(),
+        )
+    });
+    let Some((read_only, path, book, current_pw)) = prep else {
+        return;
+    };
+    if read_only {
+        notify_read_only_blocked();
+        return;
+    }
+
+    let Some(action) = show_encryption_settings_dialog(hwnd, current_pw.as_ref()) else {
+        restore_list_focus();
+        return;
+    };
+
+    let (save_res, new_pw, done_msg) = match action {
+        EncryptionAction::Enable(pw) => (
+            save_contacts_with_password(&path, &book, Some(&pw), true),
+            Some(pw),
+            "パスワードによるデータの暗号化を有効にしました。",
+        ),
+        EncryptionAction::Change(pw) => (
+            save_contacts_with_password(&path, &book, Some(&pw), false),
+            Some(pw),
+            "暗号化パスワードを変更しました。",
+        ),
+        EncryptionAction::Disable => (
+            save_contacts_with_password(&path, &book, None, false),
+            None,
+            "パスワードによる暗号化を解除し、平文保存へ戻しました。",
+        ),
+    };
+
+    match save_res {
+        Ok(()) => {
+            let _ = with_state_mut(|s| {
+                s.encryption_password = new_pw;
+                s.status_message = done_msg.to_string();
+            });
+            update_main_title();
+            refresh_status_only(Some(done_msg), true);
+        }
+        Err(e) => {
+            show_error(
+                hwnd,
+                "暗号化設定エラー",
+                &format!("暗号化設定を保存できませんでした:\r\n{e}"),
+            );
+        }
+    }
+    restore_list_focus();
 }

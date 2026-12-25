@@ -74,7 +74,10 @@ pub(crate) const CDRF_NOTIFYITEMDRAW: isize = 0x0000_0020;
 
 pub(crate) const EM_SETLIMITTEXT: u32 = 0x00C5;
 pub(crate) const EM_SETSEL: u32 = 0x00B1;
+pub(crate) const EM_SETPASSWORDCHAR: u32 = 0x00CC;
 pub(crate) const EM_SETCUEBANNER: u32 = 0x1501;
+pub(crate) const ES_PASSWORD_U32: u32 = 0x0020;
+pub(crate) const PASSWORD_MASK_CHAR: usize = 0x25CF;
 pub(crate) const DM_GETDEFID: u32 = 0x0400;
 pub(crate) const DC_HASDEFID: u32 = 0x534B;
 

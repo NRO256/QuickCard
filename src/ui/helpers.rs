@@ -23,9 +23,9 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 use super::ffi_ext::{
-    BM_SETCHECK, BST_CHECKED, CF_UNICODETEXT, EM_SETCUEBANNER, EM_SETLIMITTEXT, GMEM_MOVEABLE,
-    OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR, OFN_OVERWRITEPROMPT, OFN_PATHMUSTEXIST, SS_CENTERIMAGE,
-    SS_LEFT, SS_NOPREFIX, WS_EX_CLIENTEDGE,
+    BM_SETCHECK, BST_CHECKED, CF_UNICODETEXT, EM_SETCUEBANNER, EM_SETLIMITTEXT, EM_SETPASSWORDCHAR,
+    ES_PASSWORD_U32, GMEM_MOVEABLE, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR, OFN_OVERWRITEPROMPT,
+    OFN_PATHMUSTEXIST, PASSWORD_MASK_CHAR, SS_CENTERIMAGE, SS_LEFT, SS_NOPREFIX, WS_EX_CLIENTEDGE,
 };
 use super::theme::{apply_standard_control_theme, get_paint_theme};
 
@@ -77,6 +77,34 @@ pub(crate) fn get_window_text(hwnd: HWND) -> String {
         return String::new();
     }
     String::from_utf16_lossy(&buf[..copied as usize])
+}
+
+/// パスワード入力欄からテキストを取得し、一時 UTF-16 バッファを含め `Zeroizing` で保護する。
+pub(crate) fn get_window_text_zeroizing(hwnd: HWND) -> zeroize::Zeroizing<String> {
+    if hwnd.is_null() {
+        return zeroize::Zeroizing::new(String::new());
+    }
+    let len = unsafe { GetWindowTextLengthW(hwnd) };
+    if len <= 0 {
+        return zeroize::Zeroizing::new(String::new());
+    }
+    let mut buf = zeroize::Zeroizing::new(vec![0u16; (len as usize) + 1]);
+    let copied = unsafe { GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32) };
+    if copied <= 0 {
+        return zeroize::Zeroizing::new(String::new());
+    }
+    zeroize::Zeroizing::new(String::from_utf16_lossy(&buf[..copied as usize]))
+}
+
+/// パスワード入力欄のマスク表示（●）と平文表示を切り替える。
+pub(crate) fn set_password_masked(hwnd_edit: HWND, masked: bool) {
+    if !hwnd_edit.is_null() {
+        let ch = if masked { PASSWORD_MASK_CHAR } else { 0 };
+        unsafe {
+            SendMessageW(hwnd_edit, EM_SETPASSWORDCHAR, ch, 0);
+            windows_sys::Win32::Graphics::Gdi::InvalidateRect(hwnd_edit, null(), 1);
+        }
+    }
 }
 
 pub(crate) fn set_edit_limit_max(hwnd_edit: HWND) {
@@ -396,6 +424,36 @@ pub(crate) fn create_single_line_edit(
     }
     send_set_font(hwnd, get_paint_theme().font);
     apply_standard_control_theme(hwnd, false);
+    hwnd
+}
+
+/// 標準テーマ・現在フォント適用済みのパスワード入力用単一行 `EDIT` を作成する。
+pub(crate) fn create_password_edit(parent: HWND, rect: (i32, i32, i32, i32), id: usize) -> HWND {
+    let (x, y, w, h) = rect;
+    let hwnd = with_wide("EDIT", |cls| unsafe {
+        CreateWindowExW(
+            WS_EX_CLIENTEDGE,
+            cls,
+            null(),
+            WS_CHILD
+                | WS_VISIBLE
+                | WS_TABSTOP
+                | WS_CLIPSIBLINGS
+                | ES_AUTOHSCROLL as u32
+                | ES_PASSWORD_U32,
+            x,
+            y,
+            w,
+            h,
+            parent,
+            id as _,
+            GetModuleHandleW(null()),
+            null(),
+        )
+    });
+    send_set_font(hwnd, get_paint_theme().font);
+    apply_standard_control_theme(hwnd, false);
+    set_password_masked(hwnd, true);
     hwnd
 }
 

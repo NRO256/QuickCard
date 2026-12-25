@@ -56,6 +56,7 @@ pub(in crate::ui::window) fn action_new_contact(hwnd: HWND) {
             city: valid.city,
             street: valid.street,
             building: valid.building,
+            memo: valid.memo,
             created_at: now.clone(),
             updated_at: now,
         };
@@ -108,7 +109,8 @@ pub(in crate::ui::window) fn action_edit_contact(hwnd: HWND) {
             && existing.prefecture == valid.prefecture
             && existing.city == valid.city
             && existing.street == valid.street
-            && existing.building == valid.building;
+            && existing.building == valid.building
+            && existing.memo == valid.memo;
         if unchanged {
             refresh_status_only(Some("変更はありませんでした。"), true);
             restore_list_focus();
@@ -132,6 +134,7 @@ pub(in crate::ui::window) fn action_edit_contact(hwnd: HWND) {
                 c.city = valid.city;
                 c.street = valid.street;
                 c.building = valid.building;
+                c.memo = valid.memo;
                 c.updated_at = now;
                 display = c.display_name();
             }

@@ -87,17 +87,22 @@ fn rebuild_status_parts(s: &mut AppState) -> ([String; 4], String) {
     (s.status_parts.clone(), count_text)
 }
 
+pub(super) fn format_main_title(read_only: bool, encrypted: bool) -> String {
+    match (encrypted, read_only) {
+        (true, true) => format!("{APP_NAME} [暗号化][読み取り専用]"),
+        (true, false) => format!("{APP_NAME} [暗号化]"),
+        (false, true) => format!("{APP_NAME} [読み取り専用]"),
+        (false, false) => APP_NAME.to_string(),
+    }
+}
+
 pub(super) fn update_main_title() {
-    let info = with_state(|s| s.read_only);
+    let info = with_state(|s| (s.read_only, s.encryption_password.is_some()));
     let hwnd = with_ui(|u| u.hwnd_main).unwrap_or(null_mut());
-    if let Some(ro) = info
+    if let Some((ro, enc)) = info
         && !hwnd.is_null()
     {
-        let title = if ro {
-            format!("{APP_NAME} [読み取り専用]")
-        } else {
-            APP_NAME.to_string()
-        };
+        let title = format_main_title(ro, enc);
         set_window_text(hwnd, &title);
     }
 }
@@ -399,6 +404,7 @@ mod tests {
             config: AppConfig::default(),
             contacts_path: PathBuf::new(),
             config_path: PathBuf::new(),
+            encryption_password: None,
             read_only: false,
             activate_msg: 0,
             current_category_id: "work".into(),
@@ -449,6 +455,17 @@ mod tests {
         assert_eq!(
             count_missing_only,
             "表示: 1 件（都道府県が未入力・全 2 件）"
+        );
+    }
+
+    #[test]
+    fn test_format_main_title_variants() {
+        assert_eq!(format_main_title(false, false), "QuickCard");
+        assert_eq!(format_main_title(false, true), "QuickCard [暗号化]");
+        assert_eq!(format_main_title(true, false), "QuickCard [読み取り専用]");
+        assert_eq!(
+            format_main_title(true, true),
+            "QuickCard [暗号化][読み取り専用]"
         );
     }
 }

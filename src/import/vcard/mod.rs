@@ -78,6 +78,7 @@ impl ImportedContactDraft {
             city: self.city,
             street: self.street,
             building: self.building,
+            memo: String::new(),
             created_at: now_iso.to_string(),
             updated_at: now_iso.to_string(),
         }

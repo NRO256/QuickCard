@@ -90,6 +90,8 @@ pub struct Contact {
     #[serde(default)]
     pub building: String,
     #[serde(default)]
+    pub memo: String,
+    #[serde(default)]
     pub created_at: String,
     #[serde(default)]
     pub updated_at: String,
@@ -589,5 +591,18 @@ mod tests {
         assert_eq!(book.categories[0].name, UNCATEGORIZED_NAME);
         assert_eq!(book.categories[1].id, "work");
         assert_eq!(book.categories[1].name, "仕事部門");
+    }
+
+    #[test]
+    fn test_contact_deserialize_without_memo_defaults_empty() {
+        let legacy_json = r#"{
+            "id": "legacy-1",
+            "category_id": "uncategorized",
+            "last_name": "山田",
+            "first_name": "太郎"
+        }"#;
+        let c: Contact = serde_json::from_str(legacy_json).expect("legacy json should deserialize");
+        assert_eq!(c.last_name, "山田");
+        assert_eq!(c.memo, "");
     }
 }

@@ -258,6 +258,7 @@ mod tests {
             city: "下関市".into(),
             street: "○○1-2".into(),
             building: "△△101".into(),
+            memo: "社内限定メモ".into(),
             ..Default::default()
         };
         let vcf = format_contact_vcard(&c, VCardOptions::default());
@@ -265,6 +266,8 @@ mod tests {
         assert!(vcf.contains("N:山田\\;家;太郎\\,Jr;;;\r\n"));
         assert!(vcf.contains("SORT-STRING:ヤマダ タロウ\r\n"));
         assert!(vcf.contains("ADR;TYPE=HOME:;;○○1-2 △△101;下関市;山口県;750-0001;\r\n"));
+        assert!(!vcf.contains("NOTE:"));
+        assert!(!vcf.contains("社内限定メモ"));
 
         let qr_vcf = format_contact_vcard(
             &c,
@@ -275,6 +278,8 @@ mod tests {
         );
         assert!(!qr_vcf.contains("SORT-STRING:"));
         assert!(!qr_vcf.contains("ADR;"));
+        assert!(!qr_vcf.contains("NOTE:"));
+        assert!(!qr_vcf.contains("社内限定メモ"));
     }
 
     #[test]

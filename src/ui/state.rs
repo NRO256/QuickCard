@@ -9,6 +9,7 @@ use windows_sys::Win32::Graphics::Gdi::HFONT;
 use windows_sys::Win32::UI::WindowsAndMessaging::{HICON, HMENU};
 
 use quickcard::config::AppConfig;
+use quickcard::crypto::EncryptionPassword;
 use quickcard::history::UndoHistory;
 use quickcard::model::{AddressBook, MissingFieldFilter};
 
@@ -37,6 +38,7 @@ pub(crate) const IDM_FILE_EXPORT_VCARD: u16 = 1002;
 pub(crate) const IDM_FILE_EXPORT_ML: u16 = 1003;
 pub(crate) const IDM_FILE_EXPORT_CSV: u16 = 1004;
 pub(crate) const IDM_FILE_IMPORT_VCARD: u16 = 1005;
+pub(crate) const IDM_FILE_ENCRYPTION: u16 = 1006;
 pub(crate) const IDM_FILE_EXIT: u16 = 1009;
 
 pub(crate) const IDM_EDIT_EDIT: u16 = 1101;
@@ -96,6 +98,7 @@ pub(crate) struct AppState {
     pub(crate) config: AppConfig,
     pub(crate) contacts_path: PathBuf,
     pub(crate) config_path: PathBuf,
+    pub(crate) encryption_password: Option<EncryptionPassword>,
     pub(crate) read_only: bool,
     pub(crate) activate_msg: u32,
     pub(crate) current_category_id: String,

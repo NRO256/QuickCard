@@ -1,6 +1,6 @@
 [package]
 name = "quickcard"
-version = "0.3.1"
+version = "0.4.0"
 authors = ["NRO / Antigravity"]
 edition = "2024"
 description = "QuickCard - Accessible Portable Address Book for Windows 11"
@@ -19,12 +19,16 @@ name = "QuickCard"
 path = "src/main.rs"
 
 [dependencies]
+argon2 = "0.5"
+chacha20poly1305 = "0.10"
 qrcodegen = "1.8"
+rand = "0.8"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
 thiserror = "2"
 uuid = { version = "1", features = ["v4"] }
+zeroize = { version = "1", features = ["derive"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = [

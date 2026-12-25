@@ -1,17 +1,30 @@
-//! 住所録 JSON の読み込み・破損防御・欠落ウィンドウゼロ原子的保存・バックアップ管理。
+//! 住所録 JSON（平文／パスワード暗号化）の読み込み・破損防御・欠落ウィンドウゼロ原子的保存・バックアップ管理。
 
 use std::fs::{self, File, OpenOptions};
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::Duration;
 
 use thiserror::Error;
+use zeroize::Zeroizing;
 
+use crate::crypto::{
+    CryptoError, EncryptionPassword, FileEncryptionKind, HEADER_LEN, decrypt_bytes,
+    detect_file_encryption, detect_file_encryption_with_total_len, encrypt_bytes,
+};
 use crate::model::{AddressBook, SCHEMA_VERSION};
 
 pub const CONTACTS_FILE_NAME: &str = "contacts.json";
 pub const CONTACTS_BAK_NAME: &str = "contacts.json.bak";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ContactsFileKind {
+    Missing,
+    Plain,
+    Encrypted,
+    UnsupportedEncrypted,
+}
 
 #[derive(Debug, Error)]
 pub enum StorageError {
@@ -21,6 +34,14 @@ pub enum StorageError {
     CorruptedJson(String),
     #[error("未対応のデータ形式バージョン ({0}) です。新しい版の QuickCard をご使用ください。")]
     UnsupportedSchemaVersion(u32),
+    #[error("このデータはパスワードで暗号化されています。パスワードの入力が必要です。")]
+    EncryptedRequiresPassword,
+    #[error("パスワードが正しくないか、暗号化データが破損・改ざんされています。")]
+    DecryptionFailed,
+    #[error("未対応または破損した暗号化データ形式です。新しい版の QuickCard をご使用ください。")]
+    UnsupportedEncryptionFormat,
+    #[error("暗号化処理に失敗しました: {0}")]
+    Crypto(String),
     #[error("バックアップファイルの作成に失敗しました: {0}")]
     BackupFailed(String),
     #[error("ファイルの原子的置換に失敗しました: {0}")]
@@ -31,15 +52,75 @@ pub fn strip_utf8_bom(s: &str) -> &str {
     s.strip_prefix('\u{FEFF}').unwrap_or(s)
 }
 
-/// 連絡先データ（`contacts.json`）を読み込む。
-/// - 不在時は初期 `AddressBook`（`未分類` のみ）を返す。
-/// - 構文破損・未対応 `schema_version` 時は既存ファイルに一切触れずエラーを返す。
-pub fn load_contacts(path: &Path) -> Result<AddressBook, StorageError> {
+/// `contacts.json` の存在有無および暗号化形式を軽量検査する。
+pub fn inspect_contacts_file(path: &Path) -> Result<ContactsFileKind, StorageError> {
     if !path.exists() {
-        return Ok(AddressBook::new_default());
+        return Ok(ContactsFileKind::Missing);
     }
-    let raw = fs::read_to_string(path)?;
-    let content = strip_utf8_bom(&raw);
+    let mut f = File::open(path)?;
+    let total_len = f.metadata()?.len() as usize;
+    let mut prefix = [0u8; HEADER_LEN];
+    let mut read_total = 0usize;
+    while read_total < prefix.len() {
+        let n = f.read(&mut prefix[read_total..])?;
+        if n == 0 {
+            break;
+        }
+        read_total += n;
+    }
+    match detect_file_encryption_with_total_len(&prefix[..read_total], total_len) {
+        FileEncryptionKind::Plain => Ok(ContactsFileKind::Plain),
+        FileEncryptionKind::EncryptedV1 => Ok(ContactsFileKind::Encrypted),
+        FileEncryptionKind::UnsupportedEncrypted => Ok(ContactsFileKind::UnsupportedEncrypted),
+    }
+}
+
+/// 平文の連絡先データ（`contacts.json`）を読み込む（後方互換ラッパー）。
+pub fn load_contacts(path: &Path) -> Result<AddressBook, StorageError> {
+    load_contacts_with_password(path, None).map(|(book, _)| book)
+}
+
+/// 連絡先データ（平文または暗号化 `contacts.json`）を読み込む。
+/// - 戻り値の `bool` は暗号化ファイルだったかどうかを示す。
+/// - 不在時は初期 `AddressBook`（`未分類` のみ）と `false` を返す。
+/// - 構文破損・未対応バージョン・復号失敗時は既存ファイルに一切触れずエラーを返す。
+pub fn load_contacts_with_password(
+    path: &Path,
+    password: Option<&EncryptionPassword>,
+) -> Result<(AddressBook, bool), StorageError> {
+    if !path.exists() {
+        return Ok((AddressBook::new_default(), false));
+    }
+    let raw_bytes = fs::read(path)?;
+    match detect_file_encryption(&raw_bytes) {
+        FileEncryptionKind::Plain => {
+            let raw_str = std::str::from_utf8(&raw_bytes)
+                .map_err(|e| StorageError::CorruptedJson(e.to_string()))?;
+            let book = parse_address_book_json(raw_str)?;
+            Ok((book, false))
+        }
+        FileEncryptionKind::EncryptedV1 => {
+            let Some(pw) = password else {
+                return Err(StorageError::EncryptedRequiresPassword);
+            };
+            let plain_bytes = decrypt_bytes(&raw_bytes, pw).map_err(|e| match e {
+                CryptoError::AuthenticationFailed => StorageError::DecryptionFailed,
+                CryptoError::InvalidFormat | CryptoError::InvalidKdfParams => {
+                    StorageError::UnsupportedEncryptionFormat
+                }
+                other => StorageError::Crypto(other.to_string()),
+            })?;
+            let plain_str = std::str::from_utf8(&plain_bytes)
+                .map_err(|e| StorageError::CorruptedJson(e.to_string()))?;
+            let book = parse_address_book_json(plain_str)?;
+            Ok((book, true))
+        }
+        FileEncryptionKind::UnsupportedEncrypted => Err(StorageError::UnsupportedEncryptionFormat),
+    }
+}
+
+fn parse_address_book_json(raw: &str) -> Result<AddressBook, StorageError> {
+    let content = strip_utf8_bom(raw);
     let mut book: AddressBook =
         serde_json::from_str(content).map_err(|e| StorageError::CorruptedJson(e.to_string()))?;
     if book.schema_version == 0 || book.schema_version > SCHEMA_VERSION {
@@ -49,23 +130,43 @@ pub fn load_contacts(path: &Path) -> Result<AddressBook, StorageError> {
     Ok(book)
 }
 
-/// 欠落ウィンドウゼロ方式で `contacts.json` を原子的保存する。
-/// 1. 新データを `contacts.json.tmp` へ書き出し＋`sync_all`
-/// 2. 既存 `contacts.json` 存在時は、移動せず `contacts.json.bak.tmp` へコピー＋`sync_all` → 原子的置換
-/// 3. `contacts.json.tmp` を `contacts.json` へ原子的置換（20ms×3 回リトライ）
+/// 平文で `contacts.json` を原子的保存する（後方互換ラッパー）。
 pub fn save_contacts(path: &Path, book: &AddressBook) -> Result<(), StorageError> {
+    save_contacts_with_password(path, book, None, false)
+}
+
+/// 欠落ウィンドウゼロ方式で `contacts.json`（平文または暗号化）を原子的保存する。
+/// - `password` が `Some` の場合は毎回新しいソルト・ノンスで暗号化して保存する。
+/// - `purge_plaintext_backup` が `true`（平文 → 暗号化への切替時）の場合は、
+///   平文の既存ファイルを `.bak` へ退避せず、暗号化ファイルへの原子的置換完了後に
+///   既存の `contacts.json.bak` を削除して平文残存を防ぐ。
+pub fn save_contacts_with_password(
+    path: &Path,
+    book: &AddressBook,
+    password: Option<&EncryptionPassword>,
+    purge_plaintext_backup: bool,
+) -> Result<(), StorageError> {
     let mut normalized = book.clone();
     normalized.normalize_integrity();
-    let json = serde_json::to_string_pretty(&normalized)
-        .map_err(|e| StorageError::CorruptedJson(e.to_string()))?;
+    let json_bytes = Zeroizing::new(
+        serde_json::to_vec_pretty(&normalized)
+            .map_err(|e| StorageError::CorruptedJson(e.to_string()))?,
+    );
+
+    let payload: Vec<u8> = match password {
+        Some(pw) => {
+            encrypt_bytes(&json_bytes, pw).map_err(|e| StorageError::Crypto(e.to_string()))?
+        }
+        None => json_bytes.to_vec(),
+    };
 
     let tmp_path = append_ext(path, ".tmp");
     let bak_path = append_ext(path, ".bak");
     let bak_tmp_path = append_ext(&bak_path, ".tmp");
 
-    write_and_sync(&tmp_path, json.as_bytes())?;
+    write_and_sync(&tmp_path, &payload)?;
 
-    if path.exists() {
+    if !purge_plaintext_backup && path.exists() {
         let copy_res = (|| -> Result<(), std::io::Error> {
             fs::copy(path, &bak_tmp_path)?;
             let f = OpenOptions::new().write(true).open(&bak_tmp_path)?;
@@ -87,6 +188,10 @@ pub fn save_contacts(path: &Path, book: &AddressBook) -> Result<(), StorageError
     if let Err(e) = atomic_replace_with_retry(&tmp_path, path) {
         let _ = fs::remove_file(&tmp_path);
         return Err(StorageError::ReplaceFailed(e));
+    }
+
+    if purge_plaintext_backup && bak_path.exists() {
+        let _ = fs::remove_file(&bak_path);
     }
     Ok(())
 }
@@ -205,6 +310,10 @@ mod tests {
     fn test_load_missing_returns_default() {
         let dir = make_temp_dir("missing");
         let path = dir.join(CONTACTS_FILE_NAME);
+        assert_eq!(
+            inspect_contacts_file(&path).unwrap(),
+            ContactsFileKind::Missing
+        );
         let book = load_contacts(&path).expect("default book");
         assert_eq!(book.schema_version, SCHEMA_VERSION);
         assert_eq!(book.categories.len(), 1);
@@ -260,6 +369,10 @@ mod tests {
         let book = AddressBook::new_default();
         let json = format!("\u{FEFF}{}", serde_json::to_string(&book).unwrap());
         fs::write(&path, json).unwrap();
+        assert_eq!(
+            inspect_contacts_file(&path).unwrap(),
+            ContactsFileKind::Plain
+        );
         assert!(load_contacts(&path).is_ok());
 
         // 破損 JSON はエラーかつ元ファイル無改変
@@ -282,6 +395,84 @@ mod tests {
     }
 
     #[test]
+    fn test_encrypted_lifecycle_and_plaintext_backup_purge() {
+        let dir = make_temp_dir("enc_lifecycle");
+        let path = dir.join(CONTACTS_FILE_NAME);
+        let bak_path = dir.join(CONTACTS_BAK_NAME);
+
+        // 1. 平文保存を 2 回行い、平文バックアップを生成させる
+        let mut book = AddressBook::new_default();
+        book.contacts.push(Contact {
+            id: "c1".into(),
+            category_id: UNCATEGORIZED_ID.into(),
+            last_name: "山田".into(),
+            memo: "極秘メモ".into(),
+            ..Default::default()
+        });
+        save_contacts(&path, &book).unwrap();
+        book.contacts[0].first_name = "太郎".into();
+        save_contacts(&path, &book).unwrap();
+        assert!(bak_path.exists());
+        assert_eq!(
+            inspect_contacts_file(&bak_path).unwrap(),
+            ContactsFileKind::Plain
+        );
+
+        // 2. 平文 → 暗号化へ切替（purge_plaintext_backup = true）すると旧平文 .bak が削除される
+        let pw1 = EncryptionPassword::new("pass-one".to_string()).unwrap();
+        save_contacts_with_password(&path, &book, Some(&pw1), true).expect("enable encryption");
+        assert_eq!(
+            inspect_contacts_file(&path).unwrap(),
+            ContactsFileKind::Encrypted
+        );
+        assert!(!bak_path.exists());
+
+        // パスワードなし読み込みはエラー、誤パスワードもエラー
+        assert!(matches!(
+            load_contacts(&path),
+            Err(StorageError::EncryptedRequiresPassword)
+        ));
+        let wrong_pw = EncryptionPassword::new("wrong".to_string()).unwrap();
+        assert!(matches!(
+            load_contacts_with_password(&path, Some(&wrong_pw)),
+            Err(StorageError::DecryptionFailed)
+        ));
+
+        // 正パスワードで復号成功
+        let (loaded, was_enc) = load_contacts_with_password(&path, Some(&pw1)).expect("decrypt ok");
+        assert!(was_enc);
+        assert_eq!(loaded.contacts.len(), 1);
+        assert_eq!(loaded.contacts[0].memo, "極秘メモ");
+
+        // 3. 暗号化中の通常保存では暗号化された .bak が生成される
+        book.contacts.push(Contact {
+            id: "c2".into(),
+            category_id: UNCATEGORIZED_ID.into(),
+            last_name: "鈴木".into(),
+            ..Default::default()
+        });
+        save_contacts_with_password(&path, &book, Some(&pw1), false).expect("encrypted update");
+        assert!(bak_path.exists());
+        assert_eq!(
+            inspect_contacts_file(&bak_path).unwrap(),
+            ContactsFileKind::Encrypted
+        );
+
+        // 4. 暗号化解除（平文保存へ戻す）
+        save_contacts_with_password(&path, &book, None, false).expect("disable encryption");
+        assert_eq!(
+            inspect_contacts_file(&path).unwrap(),
+            ContactsFileKind::Plain
+        );
+        let (plain_loaded, was_enc2) =
+            load_contacts_with_password(&path, None).expect("plain reload");
+        assert!(!was_enc2);
+        assert_eq!(plain_loaded.contacts.len(), 2);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn test_check_dir_writable() {
         let dir = make_temp_dir("writable");
         assert!(check_dir_writable(&dir));
@@ -291,12 +482,10 @@ mod tests {
     #[test]
     fn test_write_and_sync_error_leaves_no_orphan_file() {
         let dir = make_temp_dir("write_err");
-        // 存在しない親ディレクトリ配下への書き込み失敗時
         let bad_path = dir.join("no_such_subdir").join("contacts.json.tmp");
         assert!(write_and_sync(&bad_path, b"test").is_err());
         assert!(!bad_path.exists());
 
-        // 置換先がディレクトリのため保存が失敗しても .tmp が残存しないこと
         let target_is_dir = dir.join("contacts_dir_conflict");
         fs::create_dir(&target_is_dir).unwrap();
         let book = AddressBook::new_default();

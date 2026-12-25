@@ -48,8 +48,8 @@ use self::actions::{
 };
 use self::menu::{build_menu_bar, dispatch_command, show_context_menu, sync_menu_states};
 use self::view::{
-    empty_list_message, focused_list_row, refresh_category_combo, refresh_list_and_status,
-    refresh_status_only, update_main_title,
+    empty_list_message, focused_list_row, format_main_title, refresh_category_combo,
+    refresh_list_and_status, refresh_status_only, update_main_title,
 };
 use super::dialogs::modal::is_focused_combobox_dropped;
 use super::ffi_ext::*;
@@ -822,6 +822,8 @@ unsafe extern "system" fn main_wnd_proc(
             }
             WM_DESTROY => {
                 let handles = UI.with(|u| u.borrow_mut().take());
+                // パスワード等の機密情報を終了時に即座に Drop・ゼロ消去する
+                let _ = STATE.with(|s| s.borrow_mut().take());
                 clear_paint_theme_and_destroy();
                 if let Some(h) = handles {
                     if !h.font.is_null() {
@@ -933,6 +935,7 @@ fn handle_global_shortcuts(hwnd_main: HWND, msg: &MSG) -> bool {
 pub(crate) fn run_main_window(class_name: &str, init_state: AppState) -> i32 {
     let initial_win = init_state.config.window.clone();
     let initial_ro = init_state.read_only;
+    let initial_enc = init_state.encryption_password.is_some();
     STATE.with(|s| *s.borrow_mut() = Some(init_state));
 
     let icc = INITCOMMONCONTROLSEX {
@@ -943,11 +946,7 @@ pub(crate) fn run_main_window(class_name: &str, init_state: AppState) -> i32 {
         InitCommonControlsEx(&raw const icc);
         let h_inst = GetModuleHandleW(null());
         let (x, y, w, h) = compute_initial_window_rect(&initial_win);
-        let title = if initial_ro {
-            format!("{APP_NAME} [読み取り専用]")
-        } else {
-            APP_NAME.to_string()
-        };
+        let title = format_main_title(initial_ro, initial_enc);
 
         let hwnd = with_wide(class_name, |cls| {
             let wc = WNDCLASSEXW {

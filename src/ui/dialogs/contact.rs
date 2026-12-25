@@ -1,4 +1,4 @@
-//! 登録・編集モーダルダイアログ（12 項目・重複なしアクセスキー・47 都道府県・強制ブロック検証）。
+//! 登録・編集モーダルダイアログ（13 項目・重複なしアクセスキー・47 都道府県・強制ブロック検証）。
 
 use std::cell::Cell;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -48,6 +48,7 @@ const IDC_PREF: usize = 309;
 const IDC_CITY: usize = 310;
 const IDC_STREET: usize = 311;
 const IDC_BUILDING: usize = 312;
+const IDC_MEMO: usize = 313;
 
 struct FieldLayout {
     margin: i32,
@@ -105,6 +106,7 @@ struct ContactDialogState {
     hwnd_city: HWND,
     hwnd_street: HWND,
     hwnd_building: HWND,
+    hwnd_memo: HWND,
     history: UndoHistory<RawContactInput>,
     last_snapshot: RawContactInput,
     suppress_history: bool,
@@ -161,6 +163,7 @@ unsafe fn capture_raw_input_with_pref(
         city: get_window_text(st.hwnd_city),
         street: get_window_text(st.hwnd_street),
         building: get_window_text(st.hwnd_building),
+        memo: get_window_text(st.hwnd_memo),
     }
 }
 
@@ -206,6 +209,7 @@ unsafe fn apply_raw_input(st: &mut ContactDialogState, snap: &RawContactInput) {
     set_window_text(st.hwnd_city, &snap.city);
     set_window_text(st.hwnd_street, &snap.street);
     set_window_text(st.hwnd_building, &snap.building);
+    set_window_text(st.hwnd_memo, &snap.memo);
     st.last_snapshot = snap.clone();
     st.suppress_history = false;
 
@@ -222,6 +226,7 @@ unsafe fn apply_raw_input(st: &mut ContactDialogState, snap: &RawContactInput) {
         st.hwnd_city,
         st.hwnd_street,
         st.hwnd_building,
+        st.hwnd_memo,
     ];
     if edits.contains(&focus) {
         let len = unsafe { GetWindowTextLengthW(focus) }.max(0) as usize;
@@ -438,6 +443,19 @@ unsafe extern "system" fn contact_wnd_proc(
                         cue_banner: None,
                     },
                 );
+                st.hwnd_memo = lay.add_text_field(
+                    hwnd,
+                    &mut y,
+                    TextFieldSpec {
+                        label_id: 213,
+                        label_text: "メモ(&N):",
+                        edit_id: IDC_MEMO,
+                        initial: &st.initial.memo,
+                        cue_banner: Some(
+                            "例: 紹介者・勤務先・備考など（vCard/QRには含まれません）",
+                        ),
+                    },
+                );
                 y += scale_dpi(10, dpi);
 
                 // ボタン
@@ -496,7 +514,7 @@ unsafe extern "system" fn contact_wnd_proc(
                     }
                     return 0;
                 }
-                if (id as usize >= IDC_CAT && id as usize <= IDC_BUILDING)
+                if (id as usize >= IDC_CAT && id as usize <= IDC_MEMO)
                     && (code == EN_CHANGE || code == CBN_SELCHANGE || code == CBN_EDITCHANGE)
                 {
                     let st = &mut *st_ptr;
@@ -576,6 +594,7 @@ pub(crate) fn show_contact_dialog(
             city: c.city.clone(),
             street: c.street.clone(),
             building: c.building.clone(),
+            memo: c.memo.clone(),
         },
         None => RawContactInput {
             category_id: if initial_category_id == "all" || initial_category_id.is_empty() {
@@ -602,6 +621,7 @@ pub(crate) fn show_contact_dialog(
         hwnd_city: null_mut(),
         hwnd_street: null_mut(),
         hwnd_building: null_mut(),
+        hwnd_memo: null_mut(),
         history: UndoHistory::default(),
         suppress_history: true,
         result: None,
@@ -616,7 +636,7 @@ pub(crate) fn show_contact_dialog(
         CLASS_NAME,
         title,
         parent,
-        (498, 434),
+        (498, 464),
         false,
         (&raw mut state).cast(),
     );
