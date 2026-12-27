@@ -23,9 +23,10 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 use super::ffi_ext::{
-    BM_SETCHECK, BST_CHECKED, CF_UNICODETEXT, EM_SETCUEBANNER, EM_SETLIMITTEXT, EM_SETPASSWORDCHAR,
-    ES_PASSWORD_U32, GMEM_MOVEABLE, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR, OFN_OVERWRITEPROMPT,
-    OFN_PATHMUSTEXIST, PASSWORD_MASK_CHAR, SS_CENTERIMAGE, SS_LEFT, SS_NOPREFIX, WS_EX_CLIENTEDGE,
+    BM_SETCHECK, BS_3STATE_U32, BST_CHECKED, CF_UNICODETEXT, EM_SETCUEBANNER, EM_SETLIMITTEXT,
+    EM_SETPASSWORDCHAR, ES_PASSWORD_U32, GMEM_MOVEABLE, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR,
+    OFN_OVERWRITEPROMPT, OFN_PATHMUSTEXIST, PASSWORD_MASK_CHAR, SS_CENTERIMAGE, SS_LEFT,
+    SS_NOPREFIX, WS_EX_CLIENTEDGE,
 };
 use super::theme::{apply_standard_control_theme, get_paint_theme};
 
@@ -537,6 +538,37 @@ pub(crate) fn create_checkbox(
             SendMessageW(hwnd, BM_SETCHECK, BST_CHECKED, 0);
         }
     }
+    hwnd
+}
+
+/// 標準テーマ・現在フォント適用済みの 3 状態チェックボックス（`BS_3STATE`・手動状態制御）を作成する。
+pub(crate) fn create_tristate_checkbox(
+    parent: HWND,
+    text: &str,
+    rect: (i32, i32, i32, i32),
+    id: usize,
+) -> HWND {
+    let (x, y, w, h) = rect;
+    let hwnd = with_wide("BUTTON", |cls| {
+        with_wide(text, |t| unsafe {
+            CreateWindowExW(
+                0,
+                cls,
+                t,
+                WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_CLIPSIBLINGS | BS_3STATE_U32,
+                x,
+                y,
+                w,
+                h,
+                parent,
+                id as _,
+                GetModuleHandleW(null()),
+                null(),
+            )
+        })
+    });
+    send_set_font(hwnd, get_paint_theme().font);
+    apply_standard_control_theme(hwnd, true);
     hwnd
 }
 

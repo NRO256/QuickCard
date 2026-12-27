@@ -443,3 +443,46 @@ pub(in crate::ui::window) fn action_uncheck_all() {
     let msg = format!("すべてのチェックを解除しました（{removed} 件）。");
     refresh_status_only(Some(&msg), true);
 }
+
+pub(crate) fn should_uncheck_on_select_all_click(
+    visible_count: usize,
+    visible_checked_count: usize,
+    total_checked_count: usize,
+) -> bool {
+    (visible_count > 0 && visible_checked_count == visible_count)
+        || (visible_count == 0 && total_checked_count > 0)
+}
+
+pub(in crate::ui::window) fn action_toggle_select_all() {
+    let Some((visible_count, visible_checked_count, total_checked_count)) =
+        crate::ui::window::view::select_all_counts()
+    else {
+        return;
+    };
+    if should_uncheck_on_select_all_click(visible_count, visible_checked_count, total_checked_count)
+    {
+        action_uncheck_all();
+    } else {
+        action_check_all_visible();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_should_uncheck_on_select_all_click() {
+        // 未選択・一部選択・表示外のみチェック（表示あり） → 表示中を全選択（false）
+        assert!(!should_uncheck_on_select_all_click(3, 0, 0));
+        assert!(!should_uncheck_on_select_all_click(3, 1, 1));
+        assert!(!should_uncheck_on_select_all_click(3, 0, 2));
+        // 表示中すべて選択済み → 表示外含め全解除（true）
+        assert!(should_uncheck_on_select_all_click(3, 3, 3));
+        assert!(should_uncheck_on_select_all_click(3, 3, 5));
+        // 表示 0 件・表示外チェックあり → 全解除（true）
+        assert!(should_uncheck_on_select_all_click(0, 0, 2));
+        // 表示 0 件・チェック 0 件 → false（通常は無効化されている）
+        assert!(!should_uncheck_on_select_all_click(0, 0, 0));
+    }
+}

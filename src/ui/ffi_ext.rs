@@ -155,10 +155,13 @@ pub(crate) const DT_END_ELLIPSIS: u32 = 0x0000_8000;
 
 pub(crate) const BM_GETCHECK: u32 = 0x00F0;
 pub(crate) const BM_SETCHECK: u32 = 0x00F1;
+pub(crate) const BST_UNCHECKED: usize = 0;
 pub(crate) const BST_CHECKED: usize = 1;
+pub(crate) const BST_INDETERMINATE: usize = 2;
 pub(crate) const BS_TYPEMASK_U32: u32 = 0x0000_000F;
 pub(crate) const BS_PUSHBUTTON_U32: u32 = 0x0000_0000;
 pub(crate) const BS_DEFPUSHBUTTON_U32: u32 = 0x0000_0001;
+pub(crate) const BS_3STATE_U32: u32 = 0x0000_0005;
 
 pub(crate) const fn rgb(r: u8, g: u8, b: u8) -> u32 {
     (r as u32) | ((g as u32) << 8) | ((b as u32) << 16)

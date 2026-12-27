@@ -39,20 +39,76 @@ pub(super) fn init_last_dpi(dpi: u32) {
     LAST_DPI.with(|c| c.set(dpi));
 }
 
+const TOOLBAR_PAD_DIP: i32 = 10;
+const TOOLBAR_LABEL_GAP_DIP: i32 = 4;
+const TOOLBAR_GROUP_GAP_DIP: i32 = 12;
+const SEARCH_LABEL_W_DIP: i32 = 58;
+const SEARCH_EDIT_MIN_W_DIP: i32 = 120;
+const SEARCH_EDIT_MAX_W_DIP: i32 = 280;
+const CAT_LABEL_W_DIP: i32 = 126;
+const CAT_COMBO_W_DIP: i32 = 148;
+const SELECT_ALL_W_DIP: i32 = 116;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ToolbarLayoutDip {
+    search_lbl_x: i32,
+    search_lbl_w: i32,
+    search_edit_x: i32,
+    search_edit_w: i32,
+    cat_lbl_x: i32,
+    cat_lbl_w: i32,
+    cat_combo_x: i32,
+    cat_combo_w: i32,
+    select_all_x: i32,
+    select_all_w: i32,
+}
+
+fn compute_toolbar_layout_dip(client_w_dip: i32) -> ToolbarLayoutDip {
+    let fixed_w = TOOLBAR_PAD_DIP * 2
+        + SEARCH_LABEL_W_DIP
+        + TOOLBAR_LABEL_GAP_DIP
+        + TOOLBAR_GROUP_GAP_DIP
+        + CAT_LABEL_W_DIP
+        + TOOLBAR_LABEL_GAP_DIP
+        + CAT_COMBO_W_DIP
+        + TOOLBAR_GROUP_GAP_DIP
+        + SELECT_ALL_W_DIP;
+    let search_edit_w =
+        (client_w_dip - fixed_w).clamp(SEARCH_EDIT_MIN_W_DIP, SEARCH_EDIT_MAX_W_DIP);
+    let search_lbl_x = TOOLBAR_PAD_DIP;
+    let search_edit_x = search_lbl_x + SEARCH_LABEL_W_DIP + TOOLBAR_LABEL_GAP_DIP;
+    let cat_lbl_x = search_edit_x + search_edit_w + TOOLBAR_GROUP_GAP_DIP;
+    let cat_combo_x = cat_lbl_x + CAT_LABEL_W_DIP + TOOLBAR_LABEL_GAP_DIP;
+    let select_all_x = cat_combo_x + CAT_COMBO_W_DIP + TOOLBAR_GROUP_GAP_DIP;
+    ToolbarLayoutDip {
+        search_lbl_x,
+        search_lbl_w: SEARCH_LABEL_W_DIP,
+        search_edit_x,
+        search_edit_w,
+        cat_lbl_x,
+        cat_lbl_w: CAT_LABEL_W_DIP,
+        cat_combo_x,
+        cat_combo_w: CAT_COMBO_W_DIP,
+        select_all_x,
+        select_all_w: SELECT_ALL_W_DIP,
+    }
+}
+
 pub(super) fn relayout_main_window(hwnd: HWND) {
     let Some(handles) = with_ui(|u| {
         (
-            u.hwnd_cat_label,
-            u.hwnd_cat_combo,
             u.hwnd_search_label,
             u.hwnd_search_edit,
+            u.hwnd_cat_label,
+            u.hwnd_cat_combo,
+            u.hwnd_select_all,
             u.hwnd_list,
             u.hwnd_status,
         )
     }) else {
         return;
     };
-    let (h_cat_lbl, h_cat_cb, h_srch_lbl, h_srch_edit, h_list, h_status) = handles;
+    let (h_srch_lbl, h_srch_edit, h_cat_lbl, h_cat_cb, h_select_all, h_list, h_status) = handles;
     let mut rc: RECT = unsafe { core::mem::zeroed() };
     unsafe {
         GetClientRect(hwnd, &raw mut rc);
@@ -61,26 +117,55 @@ pub(super) fn relayout_main_window(hwnd: HWND) {
     let ch = (rc.bottom - rc.top).max(100);
     let dpi = get_window_dpi(hwnd);
 
-    let pad = scale_dpi(10, dpi);
+    let pad = scale_dpi(TOOLBAR_PAD_DIP, dpi);
     let bar_h = scale_dpi(26, dpi);
     let ctrl_h = scale_dpi(24, dpi);
     let status_h = scale_dpi(24, dpi);
-
-    let cat_lbl_w = scale_dpi(128, dpi);
-    let cat_cb_w = scale_dpi(164, dpi);
-    let srch_lbl_w = scale_dpi(64, dpi);
-    let mut x = pad;
     let top_y = pad;
 
+    let tb = compute_toolbar_layout_dip(unscale_dpi(cw, dpi));
+
     unsafe {
-        MoveWindow(h_cat_lbl, x, top_y, cat_lbl_w, ctrl_h, 1);
-        x += cat_lbl_w + scale_dpi(4, dpi);
-        MoveWindow(h_cat_cb, x, top_y, cat_cb_w, scale_dpi(220, dpi), 1);
-        x += cat_cb_w + scale_dpi(16, dpi);
-        MoveWindow(h_srch_lbl, x, top_y, srch_lbl_w, ctrl_h, 1);
-        x += srch_lbl_w + scale_dpi(4, dpi);
-        let edit_w = (cw - x - pad).max(80);
-        MoveWindow(h_srch_edit, x, top_y, edit_w, ctrl_h, 1);
+        MoveWindow(
+            h_srch_lbl,
+            scale_dpi(tb.search_lbl_x, dpi),
+            top_y,
+            scale_dpi(tb.search_lbl_w, dpi),
+            ctrl_h,
+            1,
+        );
+        MoveWindow(
+            h_srch_edit,
+            scale_dpi(tb.search_edit_x, dpi),
+            top_y,
+            scale_dpi(tb.search_edit_w, dpi),
+            ctrl_h,
+            1,
+        );
+        MoveWindow(
+            h_cat_lbl,
+            scale_dpi(tb.cat_lbl_x, dpi),
+            top_y,
+            scale_dpi(tb.cat_lbl_w, dpi),
+            ctrl_h,
+            1,
+        );
+        MoveWindow(
+            h_cat_cb,
+            scale_dpi(tb.cat_combo_x, dpi),
+            top_y,
+            scale_dpi(tb.cat_combo_w, dpi),
+            scale_dpi(220, dpi),
+            1,
+        );
+        MoveWindow(
+            h_select_all,
+            scale_dpi(tb.select_all_x, dpi),
+            top_y,
+            scale_dpi(tb.select_all_w, dpi),
+            ctrl_h,
+            1,
+        );
 
         let list_y = top_y + bar_h + pad;
         let list_h = (ch - list_y - status_h).max(40);
@@ -103,16 +188,18 @@ pub(super) fn apply_all_themes(hwnd: HWND) {
     let dpi = get_window_dpi(hwnd);
     let theme = rebuild_paint_theme(font, dpi);
     apply_dwm_dark_mode(hwnd, theme.dark);
-    if let Some((h_cat_cb, h_srch_edit, h_list, h_status)) = with_ui(|u| {
+    if let Some((h_cat_cb, h_srch_edit, h_select_all, h_list, h_status)) = with_ui(|u| {
         (
             u.hwnd_cat_combo,
             u.hwnd_search_edit,
+            u.hwnd_select_all,
             u.hwnd_list,
             u.hwnd_status,
         )
     }) {
         apply_standard_control_theme(h_cat_cb, false);
         apply_standard_control_theme(h_srch_edit, false);
+        apply_standard_control_theme(h_select_all, true);
         apply_listview_theme(h_list);
         if theme.high_contrast {
             apply_control_theme(h_status, None);
@@ -132,6 +219,7 @@ pub(super) fn apply_all_themes(hwnd: HWND) {
         }
         unsafe {
             InvalidateRect(hwnd, null(), 1);
+            InvalidateRect(h_select_all, null(), 1);
             InvalidateRect(h_list, null(), 1);
             InvalidateRect(h_status, null(), 1);
         }
@@ -216,10 +304,11 @@ pub(super) unsafe fn handle_wm_dpi_changed(
             u.icon_large = new_large;
             u.icon_small = new_small;
             for h in [
-                u.hwnd_cat_label,
-                u.hwnd_cat_combo,
                 u.hwnd_search_label,
                 u.hwnd_search_edit,
+                u.hwnd_cat_label,
+                u.hwnd_cat_combo,
+                u.hwnd_select_all,
                 u.hwnd_list,
                 u.hwnd_status,
             ] {
@@ -295,5 +384,28 @@ pub(super) fn compute_initial_window_rect(win: &WindowConfig) -> (i32, i32, i32,
         } else {
             (raw_x, raw_y, w, h)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_toolbar_layout_fits_min_window_and_caps_search_width() {
+        // 最小ウィンドウ幅 640 DIP 相当（非クライアント枠を除いたクライアント幅 624 DIP）
+        let narrow = compute_toolbar_layout_dip(624);
+        assert!(narrow.search_edit_w >= SEARCH_EDIT_MIN_W_DIP);
+        assert!(narrow.search_edit_w <= SEARCH_EDIT_MAX_W_DIP);
+        assert!(narrow.search_edit_x + narrow.search_edit_w < narrow.cat_lbl_x);
+        assert!(narrow.cat_combo_x + narrow.cat_combo_w < narrow.select_all_x);
+        assert!(narrow.select_all_x + narrow.select_all_w + TOOLBAR_PAD_DIP <= 624);
+
+        // 既定ウィンドウ幅 960 DIP 相当（クライアント幅 944 DIP）および広幅（1900 DIP）
+        let default_tb = compute_toolbar_layout_dip(944);
+        assert_eq!(default_tb.search_edit_w, SEARCH_EDIT_MAX_W_DIP);
+        let wide_tb = compute_toolbar_layout_dip(1900);
+        assert_eq!(wide_tb.search_edit_w, SEARCH_EDIT_MAX_W_DIP);
+        assert_eq!(wide_tb, default_tb);
     }
 }

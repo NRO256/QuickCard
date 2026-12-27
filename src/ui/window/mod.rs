@@ -35,7 +35,7 @@ use quickcard::config::{
 };
 use quickcard::filter::ALL_CATEGORIES_ID;
 
-use self::actions::persist_config_if_writable;
+use self::actions::{action_toggle_select_all, persist_config_if_writable};
 use self::input::{
     handle_global_shortcuts, handle_wm_drawitem, handle_wm_notify, install_search_edit_subclass,
     is_search_change_suppressed,
@@ -52,8 +52,8 @@ use self::view::{
 use super::dialogs::modal::is_focused_combobox_dropped;
 use super::ffi_ext::*;
 use super::helpers::{
-    create_combobox, create_label, create_single_line_edit, get_window_dpi, get_window_text,
-    scale_dpi, send_set_font, set_edit_cue_banner, with_wide,
+    create_combobox, create_label, create_single_line_edit, create_tristate_checkbox,
+    get_window_dpi, get_window_text, scale_dpi, send_set_font, set_edit_cue_banner, with_wide,
 };
 use super::listview::install_listview_subclass;
 use super::state::*;
@@ -92,15 +92,18 @@ unsafe fn handle_wm_create(hwnd: HWND) -> LRESULT {
         }
         let h_inst = GetModuleHandleW(null());
 
-        let h_cat_lbl = create_label(hwnd, "表示カテゴリー(&G):", (0, 0, 10, 10), IDC_CAT_LABEL);
-        send_set_font(h_cat_lbl, font);
-        let h_cat_cb = create_combobox(hwnd, (0, 0, 10, 10), IDC_CAT_COMBO, false);
-
         let h_srch_lbl = create_label(hwnd, "検索(&S):", (0, 0, 10, 10), IDC_SEARCH_LABEL);
         send_set_font(h_srch_lbl, font);
         let h_srch_edit = create_single_line_edit(hwnd, (0, 0, 10, 10), IDC_SEARCH_EDIT, "");
         set_edit_cue_banner(h_srch_edit, "名前・フリガナ・メール・住所で検索");
         install_search_edit_subclass(h_srch_edit);
+
+        let h_cat_lbl = create_label(hwnd, "表示カテゴリー(&G):", (0, 0, 10, 10), IDC_CAT_LABEL);
+        send_set_font(h_cat_lbl, font);
+        let h_cat_cb = create_combobox(hwnd, (0, 0, 10, 10), IDC_CAT_COMBO, false);
+
+        let h_select_all =
+            create_tristate_checkbox(hwnd, "すべて選択(&A)", (0, 0, 10, 10), IDC_SELECT_ALL_CHECK);
 
         let h_list = with_wide("SysListView32", |cls| {
             CreateWindowExW(
@@ -174,6 +177,7 @@ unsafe fn handle_wm_create(hwnd: HWND) -> LRESULT {
                 hwnd_cat_combo: h_cat_cb,
                 hwnd_search_label: h_srch_lbl,
                 hwnd_search_edit: h_srch_edit,
+                hwnd_select_all: h_select_all,
                 hwnd_list: h_list,
                 hwnd_status: h_status,
                 hmenu,
@@ -272,6 +276,12 @@ unsafe fn handle_wm_command(hwnd: HWND, w_param: WPARAM) -> LRESULT {
         return 0;
     }
     if id == IDC_CAT_COMBO as u16 {
+        return 0;
+    }
+    if id == IDC_SELECT_ALL_CHECK as u16 {
+        if code == BN_CLICKED {
+            action_toggle_select_all();
+        }
         return 0;
     }
     dispatch_command(hwnd, id);

@@ -21,7 +21,8 @@ use crate::ui::uia;
 
 pub(in crate::ui::window) use crud::{
     action_bulk_delete, action_bulk_move_category, action_check_all_visible, action_delete_contact,
-    action_edit_contact, action_manage_categories, action_new_contact, action_uncheck_all,
+    action_edit_contact, action_manage_categories, action_new_contact, action_toggle_select_all,
+    action_uncheck_all,
 };
 pub(in crate::ui::window) use transfer::{
     action_export_csv, action_export_mailing_list, action_export_vcard, action_import_vcard,

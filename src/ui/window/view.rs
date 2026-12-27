@@ -5,7 +5,7 @@ use std::ptr::{null, null_mut};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::InvalidateRect;
 use windows_sys::Win32::UI::Controls::LVITEMW;
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::SetFocus;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, GetFocus, SetFocus};
 use windows_sys::Win32::UI::WindowsAndMessaging::SendMessageW;
 
 use quickcard::config::COLUMN_COUNT;
@@ -142,6 +142,81 @@ pub(super) fn refresh_category_combo() {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum SelectAllState {
+    Unchecked,
+    Checked,
+    Indeterminate,
+}
+
+pub(super) fn compute_select_all_state(
+    visible_count: usize,
+    visible_checked_count: usize,
+    total_checked_count: usize,
+) -> (SelectAllState, bool) {
+    if visible_count == 0 {
+        if total_checked_count == 0 {
+            (SelectAllState::Unchecked, false)
+        } else {
+            (SelectAllState::Indeterminate, true)
+        }
+    } else if visible_checked_count == visible_count {
+        (SelectAllState::Checked, true)
+    } else if visible_checked_count == 0 && total_checked_count == 0 {
+        (SelectAllState::Unchecked, true)
+    } else {
+        (SelectAllState::Indeterminate, true)
+    }
+}
+
+pub(super) fn select_all_counts() -> Option<(usize, usize, usize)> {
+    with_state(|s| {
+        let visible_count = s.visible_indices.len();
+        let visible_checked_count = s
+            .visible_indices
+            .iter()
+            .filter(|&&idx| {
+                s.book
+                    .contacts
+                    .get(idx)
+                    .is_some_and(|c| s.checked_ids.contains(&c.id))
+            })
+            .count();
+        let total_checked_count = s
+            .book
+            .contacts
+            .iter()
+            .filter(|c| s.checked_ids.contains(&c.id))
+            .count();
+        (visible_count, visible_checked_count, total_checked_count)
+    })
+}
+
+pub(super) fn sync_select_all_checkbox() {
+    let counts = select_all_counts();
+    let hwnd_chk = with_ui(|u| u.hwnd_select_all).unwrap_or(null_mut());
+    let Some((visible_count, visible_checked_count, total_checked_count)) = counts else {
+        return;
+    };
+    if hwnd_chk.is_null() {
+        return;
+    }
+    let (state, enabled) =
+        compute_select_all_state(visible_count, visible_checked_count, total_checked_count);
+    let bst = match state {
+        SelectAllState::Unchecked => BST_UNCHECKED,
+        SelectAllState::Checked => BST_CHECKED,
+        SelectAllState::Indeterminate => BST_INDETERMINATE,
+    };
+    unsafe {
+        SendMessageW(hwnd_chk, BM_SETCHECK, bst, 0);
+        if !enabled && GetFocus() == hwnd_chk {
+            restore_list_focus();
+        }
+        EnableWindow(hwnd_chk, i32::from(enabled));
+    }
+}
+
 pub(super) fn refresh_list_and_status(preserve_focus_id: Option<&str>, announce_filter: bool) {
     let prep = with_state_mut(|s| {
         let indices = filter_and_sort_indices_with_missing(
@@ -254,6 +329,7 @@ pub(super) fn refresh_list_and_status(preserve_focus_id: Option<&str>, announce_
     set_listview_empty_text(hwnd_list, empty_msg);
     update_header_sort_arrows(hwnd_list, sort_key, sort_order, COLUMN_COUNT);
     update_statusbar_texts(hwnd_status, &status_parts);
+    sync_select_all_checkbox();
     sync_menu_states();
 
     if announce_filter {
@@ -356,6 +432,7 @@ pub(super) fn refresh_status_only(new_msg: Option<&str>, announce: bool) {
         (prep, with_ui(|u| (u.hwnd_status, u.hwnd_main)))
     {
         update_statusbar_texts(hwnd_status, &parts);
+        sync_select_all_checkbox();
         sync_menu_states();
         if announce && let Some(m) = new_msg {
             uia::announce(hwnd_main, m);
@@ -466,6 +543,44 @@ mod tests {
         assert_eq!(
             format_main_title(true, true),
             "QuickCard [暗号化][読み取り専用]"
+        );
+    }
+
+    #[test]
+    fn test_compute_select_all_state_all_cases() {
+        // 表示 0 件・チェック 0 件 → オフ・無効
+        assert_eq!(
+            compute_select_all_state(0, 0, 0),
+            (SelectAllState::Unchecked, false)
+        );
+        // 表示 0 件・表示外チェックあり → 不定・有効（全解除可能）
+        assert_eq!(
+            compute_select_all_state(0, 0, 2),
+            (SelectAllState::Indeterminate, true)
+        );
+        // 表示あり・チェック 0 件 → オフ・有効
+        assert_eq!(
+            compute_select_all_state(3, 0, 0),
+            (SelectAllState::Unchecked, true)
+        );
+        // 表示あり・表示中 0 件だが表示外チェックあり → 不定・有効
+        assert_eq!(
+            compute_select_all_state(3, 0, 1),
+            (SelectAllState::Indeterminate, true)
+        );
+        // 表示あり・一部選択 → 不定・有効
+        assert_eq!(
+            compute_select_all_state(3, 2, 2),
+            (SelectAllState::Indeterminate, true)
+        );
+        // 表示あり・全選択（表示外チェックの有無を問わず） → オン・有効
+        assert_eq!(
+            compute_select_all_state(3, 3, 3),
+            (SelectAllState::Checked, true)
+        );
+        assert_eq!(
+            compute_select_all_state(3, 3, 5),
+            (SelectAllState::Checked, true)
         );
     }
 }

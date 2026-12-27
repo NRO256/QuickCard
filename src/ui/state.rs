@@ -27,6 +27,7 @@ pub(crate) const IDC_SEARCH_LABEL: usize = 2003;
 pub(crate) const IDC_SEARCH_EDIT: usize = 2004;
 pub(crate) const IDC_LIST: usize = 2005;
 pub(crate) const IDC_STATUS: usize = 2006;
+pub(crate) const IDC_SELECT_ALL_CHECK: usize = 2007;
 
 // タイマー ID
 pub(crate) const IDT_SEARCH_DEBOUNCE: usize = 3001;
@@ -85,6 +86,7 @@ pub(crate) struct UiHandles {
     pub(crate) hwnd_cat_combo: HWND,
     pub(crate) hwnd_search_label: HWND,
     pub(crate) hwnd_search_edit: HWND,
+    pub(crate) hwnd_select_all: HWND,
     pub(crate) hwnd_list: HWND,
     pub(crate) hwnd_status: HWND,
     pub(crate) hmenu: HMENU,
