@@ -9,7 +9,7 @@ use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, GetFocus, SetFocus};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, LBS_NOTIFY, SendMessageW, WM_CLOSE, WM_COMMAND, WM_CREATE, WS_CHILD,
-    WS_CLIPSIBLINGS, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
+    WS_CLIPSIBLINGS, WS_GROUP, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
 };
 
 use quickcard::model::{Category, Contact, UNCATEGORIZED_ID, new_uuid_v4};
@@ -43,7 +43,7 @@ const ID_OK: u16 = 1;
 
 struct CatMgrState {
     categories: Vec<Category>,
-    contacts_snapshot: Vec<String>, // 各連絡先の category_id
+    contacts_snapshot: Vec<Vec<String>>, // 各連絡先の category_ids
     changed: bool,
     hwnd_list: HWND,
     hwnd_name: HWND,
@@ -61,7 +61,7 @@ fn repopulate_cat_listbox(st: &CatMgrState, select_idx: usize, clear_name_edit: 
             let count = st
                 .contacts_snapshot
                 .iter()
-                .filter(|cid| cid.as_str() == cat.id)
+                .filter(|cids| cids.iter().any(|id| id == &cat.id))
                 .count();
             let label = if cat.id == UNCATEGORIZED_ID {
                 format!("{}（{count} 件・固定）", cat.name)
@@ -357,11 +357,11 @@ unsafe fn handle_cat_delete(hwnd: HWND, st: &mut CatMgrState) {
     let affected = st
         .contacts_snapshot
         .iter()
-        .filter(|cid| cid.as_str() == target.id)
+        .filter(|cids| cids.iter().any(|id| id == &target.id))
         .count();
     let msg = if affected > 0 {
         format!(
-            "カテゴリー「{}」を削除しますか？\r\n所属する {affected} 件の連絡先は「未分類」へ移動します。",
+            "カテゴリー「{}」を削除しますか？\r\n所属する {affected} 件の連絡先からこのカテゴリーを解除します（他のカテゴリーにも所属している場合は他の所属を維持し、所属なしになる連絡先のみ「未分類」へ移動します）。",
             target.name
         )
     } else {
@@ -370,9 +370,10 @@ unsafe fn handle_cat_delete(hwnd: HWND, st: &mut CatMgrState) {
     if confirm_yes_no_default_no(hwnd, "カテゴリー削除の確認", &msg) {
         let deleted_name = target.name.clone();
         st.categories.remove(idx);
-        for cid in &mut st.contacts_snapshot {
-            if *cid == target.id {
-                *cid = UNCATEGORIZED_ID.to_string();
+        for cids in &mut st.contacts_snapshot {
+            cids.retain(|id| id != &target.id);
+            if cids.is_empty() {
+                cids.push(UNCATEGORIZED_ID.to_string());
             }
         }
         st.changed = true;
@@ -448,7 +449,7 @@ pub(crate) fn show_category_manager_dialog(
     register_modal_class(CAT_MGR_CLASS, cat_mgr_wnd_proc);
     let mut state = CatMgrState {
         categories: categories.to_vec(),
-        contacts_snapshot: contacts.iter().map(|c| c.category_id.clone()).collect(),
+        contacts_snapshot: contacts.iter().map(|c| c.category_ids.clone()).collect(),
         changed: false,
         hwnd_list: null_mut(),
         hwnd_name: null_mut(),
@@ -492,12 +493,89 @@ pub(crate) fn show_category_manager_dialog(
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BulkCategoryMode {
+    Add,
+    Remove,
+    Replace,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct BulkCategoryAction {
+    pub(crate) mode: BulkCategoryMode,
+    pub(crate) category_id: String,
+}
+
+const IDC_BULK_RADIO_ADD: u16 = 611;
+const IDC_BULK_RADIO_REMOVE: u16 = 612;
+const IDC_BULK_RADIO_REPLACE: u16 = 613;
+const BS_AUTORADIOBUTTON: u32 = 0x0009;
+
 struct BulkMoveState {
     categories: Vec<Category>,
+    combo_cat_ids: Vec<String>,
     summary: String,
+    mode: BulkCategoryMode,
+    hwnd_radio_add: HWND,
+    hwnd_radio_remove: HWND,
+    hwnd_radio_replace: HWND,
     hwnd_combo: HWND,
-    selected_category_id: Option<String>,
+    result: Option<BulkCategoryAction>,
     done: Cell<bool>,
+}
+
+fn create_radio(
+    parent: HWND,
+    text: &str,
+    rect: (i32, i32, i32, i32),
+    id: u16,
+    is_group_start: bool,
+) -> HWND {
+    let mut style = WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_CLIPSIBLINGS | BS_AUTORADIOBUTTON;
+    if is_group_start {
+        style |= WS_GROUP;
+    }
+    let hwnd = with_wide("BUTTON", |cls| {
+        with_wide(text, |txt| unsafe {
+            CreateWindowExW(
+                0,
+                cls,
+                txt,
+                style,
+                rect.0,
+                rect.1,
+                rect.2,
+                rect.3,
+                parent,
+                id as usize as _,
+                GetModuleHandleW(null()),
+                null(),
+            )
+        })
+    });
+    send_set_font(hwnd, get_paint_theme().font);
+    apply_standard_control_theme(hwnd, false);
+    hwnd
+}
+
+unsafe fn populate_bulk_combo(st: &mut BulkMoveState) {
+    let include_uncat = st.mode == BulkCategoryMode::Replace;
+    st.combo_cat_ids.clear();
+    unsafe {
+        SendMessageW(st.hwnd_combo, CB_RESETCONTENT, 0, 0);
+        for cat in &st.categories {
+            if !include_uncat && cat.id == UNCATEGORIZED_ID {
+                continue;
+            }
+            st.combo_cat_ids.push(cat.id.clone());
+            with_wide(&cat.name, |p| {
+                SendMessageW(st.hwnd_combo, CB_ADDSTRING, 0, p as LPARAM);
+            });
+        }
+        if !st.combo_cat_ids.is_empty() {
+            SendMessageW(st.hwnd_combo, CB_SETCURSEL, 0, 0);
+        }
+    }
 }
 
 unsafe extern "system" fn bulk_move_wnd_proc(
@@ -519,33 +597,62 @@ unsafe extern "system" fn bulk_move_wnd_proc(
                 let dpi = get_window_dpi(hwnd);
                 let font = get_paint_theme().font;
                 let m = scale_dpi(16, dpi);
-                let w = scale_dpi(340, dpi);
+                let w = scale_dpi(356, dpi);
 
-                let lbl_sum = create_static(hwnd, &st.summary, (m, m, w, scale_dpi(40, dpi)), 601);
+                let lbl_sum = create_static(hwnd, &st.summary, (m, m, w, scale_dpi(38, dpi)), 601);
                 send_set_font(lbl_sum, font);
 
+                let has_user_cats = st.categories.iter().any(|c| c.id != UNCATEGORIZED_ID);
+                let mut y = m + scale_dpi(44, dpi);
+                let rh = scale_dpi(24, dpi);
+                st.hwnd_radio_add = create_radio(
+                    hwnd,
+                    "カテゴリーを追加(&A)（既存の所属を維持して追加）",
+                    (m, y, w, rh),
+                    IDC_BULK_RADIO_ADD,
+                    true,
+                );
+                y += scale_dpi(26, dpi);
+                st.hwnd_radio_remove = create_radio(
+                    hwnd,
+                    "カテゴリーから解除(&R)（指定カテゴリーのみ外す）",
+                    (m, y, w, rh),
+                    IDC_BULK_RADIO_REMOVE,
+                    false,
+                );
+                y += scale_dpi(26, dpi);
+                st.hwnd_radio_replace = create_radio(
+                    hwnd,
+                    "カテゴリーを置換(&P)（指定カテゴリーのみへ変更）",
+                    (m, y, w, rh),
+                    IDC_BULK_RADIO_REPLACE,
+                    false,
+                );
+
+                if has_user_cats {
+                    st.mode = BulkCategoryMode::Add;
+                    SendMessageW(st.hwnd_radio_add, BM_SETCHECK, BST_CHECKED, 0);
+                } else {
+                    st.mode = BulkCategoryMode::Replace;
+                    EnableWindow(st.hwnd_radio_add, 0);
+                    EnableWindow(st.hwnd_radio_remove, 0);
+                    SendMessageW(st.hwnd_radio_replace, BM_SETCHECK, BST_CHECKED, 0);
+                }
+
+                y += scale_dpi(34, dpi);
                 let lbl_c = create_label(
                     hwnd,
-                    "移動先カテゴリー(&C):",
-                    (m, m + scale_dpi(48, dpi), w, scale_dpi(20, dpi)),
+                    "対象カテゴリー(&C):",
+                    (m, y, w, scale_dpi(20, dpi)),
                     602,
                 );
                 send_set_font(lbl_c, font);
 
-                st.hwnd_combo = create_combobox(
-                    hwnd,
-                    (m, m + scale_dpi(72, dpi), w, scale_dpi(200, dpi)),
-                    603,
-                    false,
-                );
-                for cat in &st.categories {
-                    with_wide(&cat.name, |p| {
-                        SendMessageW(st.hwnd_combo, CB_ADDSTRING, 0, p as LPARAM);
-                    });
-                }
-                SendMessageW(st.hwnd_combo, CB_SETCURSEL, 0, 0);
+                y += scale_dpi(24, dpi);
+                st.hwnd_combo = create_combobox(hwnd, (m, y, w, scale_dpi(200, dpi)), 603, false);
+                populate_bulk_combo(st);
 
-                let by = m + scale_dpi(114, dpi);
+                let by = y + scale_dpi(40, dpi);
                 let bw = scale_dpi(104, dpi);
                 let _ = create_push_button(
                     hwnd,
@@ -577,12 +684,30 @@ unsafe extern "system" fn bulk_move_wnd_proc(
                     && let Some(st_ptr) = get_modal_data::<BulkMoveState>(hwnd)
                 {
                     let st = &mut *st_ptr;
-                    if id == ID_OK {
+                    if id == IDC_BULK_RADIO_ADD {
+                        if st.mode != BulkCategoryMode::Add {
+                            st.mode = BulkCategoryMode::Add;
+                            populate_bulk_combo(st);
+                        }
+                    } else if id == IDC_BULK_RADIO_REMOVE {
+                        if st.mode != BulkCategoryMode::Remove {
+                            st.mode = BulkCategoryMode::Remove;
+                            populate_bulk_combo(st);
+                        }
+                    } else if id == IDC_BULK_RADIO_REPLACE {
+                        if st.mode != BulkCategoryMode::Replace {
+                            st.mode = BulkCategoryMode::Replace;
+                            populate_bulk_combo(st);
+                        }
+                    } else if id == ID_OK {
                         let sel = SendMessageW(st.hwnd_combo, CB_GETCURSEL, 0, 0);
                         if sel >= 0
-                            && let Some(cat) = st.categories.get(sel as usize)
+                            && let Some(cat_id) = st.combo_cat_ids.get(sel as usize)
                         {
-                            st.selected_category_id = Some(cat.id.clone());
+                            st.result = Some(BulkCategoryAction {
+                                mode: st.mode,
+                                category_id: cat_id.clone(),
+                            });
                         }
                         st.done.set(true);
                     } else if id == ID_CLOSE {
@@ -609,27 +734,32 @@ pub(crate) fn show_bulk_move_dialog(
     categories: &[Category],
     total_checked: usize,
     hidden_checked: usize,
-) -> Option<String> {
+) -> Option<BulkCategoryAction> {
     register_modal_class(BULK_MOVE_CLASS, bulk_move_wnd_proc);
     let summary = if hidden_checked > 0 {
         format!(
-            "チェック済みの {total_checked} 件のカテゴリーを変更します。\r\n※表示外のチェック済み項目が {hidden_checked} 件含まれます。"
+            "チェック済みの {total_checked} 件のカテゴリーを一括変更します。\r\n※表示外のチェック済み項目が {hidden_checked} 件含まれます。"
         )
     } else {
-        format!("チェック済みの {total_checked} 件のカテゴリーを変更します。")
+        format!("チェック済みの {total_checked} 件のカテゴリーを一括変更します。")
     };
     let mut state = BulkMoveState {
         categories: categories.to_vec(),
+        combo_cat_ids: Vec::new(),
         summary,
+        mode: BulkCategoryMode::Add,
+        hwnd_radio_add: null_mut(),
+        hwnd_radio_remove: null_mut(),
+        hwnd_radio_replace: null_mut(),
         hwnd_combo: null_mut(),
-        selected_category_id: None,
+        result: None,
         done: Cell::new(false),
     };
     let dlg = create_modal_window(
         BULK_MOVE_CLASS,
         "カテゴリーの一括変更",
         parent,
-        (372, 178),
+        (388, 256),
         false,
         (&raw mut state).cast(),
     );
@@ -646,5 +776,5 @@ pub(crate) fn show_bulk_move_dialog(
             ..Default::default()
         },
     );
-    state.selected_category_id
+    state.result
 }

@@ -14,7 +14,7 @@ pub enum ValidationError {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RawContactInput {
-    pub category_id: String,
+    pub category_ids: Vec<String>,
     pub last_name: String,
     pub first_name: String,
     pub last_name_kana: String,
@@ -31,7 +31,7 @@ pub struct RawContactInput {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ValidatedContactInput {
-    pub category_id: String,
+    pub category_ids: Vec<String>,
     pub last_name: String,
     pub first_name: String,
     pub last_name_kana: String,
@@ -93,8 +93,15 @@ pub fn validate_contact_fields(
     if !is_valid_email_or_empty(&email) {
         return Err(ValidationError::InvalidEmail);
     }
+    let mut category_ids = Vec::with_capacity(raw.category_ids.len());
+    for cid in &raw.category_ids {
+        let cleaned = trim_and_sanitize(cid);
+        if !cleaned.is_empty() && !category_ids.contains(&cleaned) {
+            category_ids.push(cleaned);
+        }
+    }
     Ok(ValidatedContactInput {
-        category_id: trim_and_sanitize(&raw.category_id),
+        category_ids,
         last_name,
         first_name: trim_and_sanitize(&raw.first_name),
         last_name_kana: trim_and_sanitize(&raw.last_name_kana),

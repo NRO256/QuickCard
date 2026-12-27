@@ -332,7 +332,7 @@ mod tests {
         let mut book = AddressBook::new_default();
         book.contacts.push(Contact {
             id: "c1".into(),
-            category_id: UNCATEGORIZED_ID.into(),
+            category_ids: vec![UNCATEGORIZED_ID.into()],
             last_name: "山田".into(),
             first_name: "太郎".into(),
             ..Default::default()
@@ -343,7 +343,7 @@ mod tests {
 
         book.contacts.push(Contact {
             id: "c2".into(),
-            category_id: UNCATEGORIZED_ID.into(),
+            category_ids: vec![UNCATEGORIZED_ID.into()],
             last_name: "鈴木".into(),
             ..Default::default()
         });
@@ -405,7 +405,7 @@ mod tests {
         let mut book = AddressBook::new_default();
         book.contacts.push(Contact {
             id: "c1".into(),
-            category_id: UNCATEGORIZED_ID.into(),
+            category_ids: vec![UNCATEGORIZED_ID.into()],
             last_name: "山田".into(),
             memo: "極秘メモ".into(),
             ..Default::default()
@@ -448,7 +448,7 @@ mod tests {
         // 3. 暗号化中の通常保存では暗号化された .bak が生成される
         book.contacts.push(Contact {
             id: "c2".into(),
-            category_id: UNCATEGORIZED_ID.into(),
+            category_ids: vec![UNCATEGORIZED_ID.into()],
             last_name: "鈴木".into(),
             ..Default::default()
         });
@@ -494,6 +494,27 @@ mod tests {
         assert!(!append_ext(&target_is_dir, ".tmp").exists());
         assert!(!append_ext(&append_ext(&target_is_dir, ".bak"), ".tmp").exists());
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_load_v1_single_category_migrates_to_v2() {
+        let dir = make_temp_dir("v1_migrate");
+        let path = dir.join(CONTACTS_FILE_NAME);
+        let v1_json = r#"{
+            "schema_version": 1,
+            "categories": [
+                {"id": "uncategorized", "name": "未分類", "order": 0},
+                {"id": "work", "name": "仕事", "order": 1}
+            ],
+            "contacts": [
+                {"id": "c1", "category_id": "work", "last_name": "山田"}
+            ]
+        }"#;
+        fs::write(&path, v1_json).unwrap();
+        let loaded = load_contacts(&path).expect("v1 should load");
+        assert_eq!(loaded.schema_version, SCHEMA_VERSION);
+        assert_eq!(loaded.contacts[0].category_ids, vec!["work"]);
         let _ = fs::remove_dir_all(&dir);
     }
 }

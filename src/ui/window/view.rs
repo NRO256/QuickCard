@@ -240,7 +240,7 @@ pub(super) fn refresh_list_and_status(preserve_focus_id: Option<&str>, announce_
                     c.phone.clone(),
                     c.postal_code.clone(),
                     c.display_address(),
-                    s.book.category_name(&c.category_id).to_string(),
+                    s.book.category_names_joined(&c.category_ids),
                 ];
                 (c.id.clone(), cols, checked)
             })
@@ -466,13 +466,13 @@ mod tests {
         });
         book.contacts.push(Contact {
             id: "c1".into(),
-            category_id: "work".into(),
+            category_ids: vec!["work".into()],
             last_name: "山田".into(),
             ..Default::default()
         });
         book.contacts.push(Contact {
             id: "c2".into(),
-            category_id: UNCATEGORIZED_ID.into(),
+            category_ids: vec![UNCATEGORIZED_ID.into()],
             last_name: "鈴木".into(),
             ..Default::default()
         });

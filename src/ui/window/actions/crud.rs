@@ -7,7 +7,9 @@ use quickcard::filter::{ALL_CATEGORIES_ID, checked_contacts_sorted, count_hidden
 use quickcard::model::{Contact, new_uuid_v4, now_iso8601_local};
 
 use super::{notify_read_only_blocked, persist_config_if_writable, try_commit_book_change};
-use crate::ui::dialogs::category::{show_bulk_move_dialog, show_category_manager_dialog};
+use crate::ui::dialogs::category::{
+    BulkCategoryMode, show_bulk_move_dialog, show_category_manager_dialog,
+};
 use crate::ui::dialogs::contact::show_contact_dialog;
 use crate::ui::ffi_ext::*;
 use crate::ui::helpers::{confirm_yes_no_default_no, show_info};
@@ -41,10 +43,12 @@ pub(in crate::ui::window) fn action_new_contact(hwnd: HWND) {
     if let Some(valid) = result {
         let now = now_iso8601_local();
         let new_id = new_uuid_v4();
-        let target_cat = valid.category_id.clone();
+        let normalized_cats =
+            with_state(|s| s.book.normalize_contact_categories(&valid.category_ids))
+                .unwrap_or_else(|| valid.category_ids.clone());
         let contact = Contact {
             id: new_id.clone(),
-            category_id: valid.category_id,
+            category_ids: normalized_cats.clone(),
             last_name: valid.last_name,
             first_name: valid.first_name,
             last_name_kana: valid.last_name_kana,
@@ -64,7 +68,8 @@ pub(in crate::ui::window) fn action_new_contact(hwnd: HWND) {
         if try_commit_book_change(hwnd, "連絡先の登録", |book| {
             book.contacts.push(contact);
         }) {
-            let hidden_by_cat = cur_cat != ALL_CATEGORIES_ID && cur_cat != target_cat;
+            let hidden_by_cat =
+                cur_cat != ALL_CATEGORIES_ID && !normalized_cats.iter().any(|id| id == &cur_cat);
             let msg = if hidden_by_cat {
                 format!(
                     "「{name_for_msg}」を登録しました（現在表示中のカテゴリー外のため一覧には表示されません）。"
@@ -96,9 +101,15 @@ pub(in crate::ui::window) fn action_edit_contact(hwnd: HWND) {
     let (cats, cur_cat) =
         with_state(|s| (s.book.categories.clone(), s.current_category_id.clone()))
             .unwrap_or_default();
-    let result = show_contact_dialog(hwnd, &cats, &existing.category_id, Some(&existing));
+    let result = show_contact_dialog(hwnd, &cats, &cur_cat, Some(&existing));
     if let Some(valid) = result {
-        let unchanged = existing.category_id == valid.category_id
+        let normalized_cats =
+            with_state(|s| s.book.normalize_contact_categories(&valid.category_ids))
+                .unwrap_or_else(|| valid.category_ids.clone());
+        let existing_norm =
+            with_state(|s| s.book.normalize_contact_categories(&existing.category_ids))
+                .unwrap_or_else(|| existing.category_ids.clone());
+        let unchanged = existing_norm == normalized_cats
             && existing.last_name == valid.last_name
             && existing.first_name == valid.first_name
             && existing.last_name_kana == valid.last_name_kana
@@ -117,12 +128,11 @@ pub(in crate::ui::window) fn action_edit_contact(hwnd: HWND) {
             return;
         }
         let target_id = existing.id.clone();
-        let target_cat = valid.category_id.clone();
         let now = now_iso8601_local();
         let mut display = String::new();
         if try_commit_book_change(hwnd, "連絡先の編集", |book| {
             if let Some(c) = book.contacts.iter_mut().find(|c| c.id == target_id) {
-                c.category_id = valid.category_id;
+                c.category_ids = normalized_cats.clone();
                 c.last_name = valid.last_name;
                 c.first_name = valid.first_name;
                 c.last_name_kana = valid.last_name_kana;
@@ -139,7 +149,8 @@ pub(in crate::ui::window) fn action_edit_contact(hwnd: HWND) {
                 display = c.display_name();
             }
         }) {
-            let hidden_by_cat = cur_cat != ALL_CATEGORIES_ID && cur_cat != target_cat;
+            let hidden_by_cat =
+                cur_cat != ALL_CATEGORIES_ID && !normalized_cats.iter().any(|id| id == &cur_cat);
             let msg = if hidden_by_cat {
                 format!("「{display}」を更新しました（現在表示中のカテゴリー外へ移動しました）。")
             } else {
@@ -356,35 +367,80 @@ pub(in crate::ui::window) fn action_bulk_move_category(hwnd: HWND) {
         restore_list_focus();
         return;
     }
-    if let Some(dest_id) = show_bulk_move_dialog(hwnd, &cats, total, hidden) {
-        let already_same = with_state(|s| {
+    if let Some(action) = show_bulk_move_dialog(hwnd, &cats, total, hidden) {
+        let dest_id = action.category_id;
+        let mode = action.mode;
+        let preview = with_state(|s| {
             let dest_name = s.book.category_name(&dest_id).to_string();
-            let all_same = s
+            let mut changed_count = 0usize;
+            for c in s
                 .book
                 .contacts
                 .iter()
                 .filter(|c| ids_to_move.contains(&c.id))
-                .all(|c| c.category_id == dest_id);
-            (all_same, dest_name)
+            {
+                let next = compute_bulk_next_categories(&s.book, &c.category_ids, mode, &dest_id);
+                if next != c.category_ids {
+                    changed_count += 1;
+                }
+            }
+            (changed_count, dest_name)
         });
-        if let Some((true, dest_name)) = already_same {
-            let msg = format!("チェック済みの連絡先はすでに「{dest_name}」に所属しています。");
+        let Some((changed_count, dest_name)) = preview else {
+            restore_list_focus();
+            return;
+        };
+        if changed_count == 0 {
+            let msg = match mode {
+                BulkCategoryMode::Add => {
+                    format!("チェック済みの連絡先はすでに「{dest_name}」に所属しています。")
+                }
+                BulkCategoryMode::Remove => {
+                    format!("チェック済みの連絡先に「{dest_name}」に所属する項目はありません。")
+                }
+                BulkCategoryMode::Replace => {
+                    format!("チェック済みの連絡先はすでに「{dest_name}」のみに所属しています。")
+                }
+            };
             refresh_status_only(Some(&msg), true);
             restore_list_focus();
             return;
         }
         let now = now_iso8601_local();
+        let mut actual_changed = 0usize;
         if try_commit_book_change(hwnd, "カテゴリーの一括変更", |book| {
-            for c in &mut book.contacts {
-                if ids_to_move.contains(&c.id) {
-                    c.category_id = dest_id.clone();
-                    c.updated_at = now.clone();
-                }
+            let next_map: Vec<(usize, Vec<String>)> = book
+                .contacts
+                .iter()
+                .enumerate()
+                .filter(|(_, c)| ids_to_move.contains(&c.id))
+                .filter_map(|(i, c)| {
+                    let next = compute_bulk_next_categories(book, &c.category_ids, mode, &dest_id);
+                    if next != c.category_ids {
+                        Some((i, next))
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+            actual_changed = next_map.len();
+            for (i, next) in next_map {
+                book.contacts[i].category_ids = next;
+                book.contacts[i].updated_at = now.clone();
             }
         }) {
             let msg = with_state_mut(|s| {
-                let dest_name = s.book.category_name(&dest_id).to_string();
-                let m = format!("{total} 件のカテゴリーを「{dest_name}」へ変更しました。");
+                let m = match mode {
+                    BulkCategoryMode::Add => {
+                        format!("{actual_changed} 件の連絡先に「{dest_name}」を追加しました。")
+                    }
+                    BulkCategoryMode::Remove => {
+                        format!("{actual_changed} 件の連絡先から「{dest_name}」を解除しました。")
+                    }
+                    BulkCategoryMode::Replace => {
+                        format!("{actual_changed} 件のカテゴリーを「{dest_name}」へ置換しました。")
+                    }
+                };
                 s.status_message = m.clone();
                 m
             })
@@ -394,6 +450,30 @@ pub(in crate::ui::window) fn action_bulk_move_category(hwnd: HWND) {
         }
     }
     restore_list_focus();
+}
+
+fn compute_bulk_next_categories(
+    book: &quickcard::model::AddressBook,
+    current: &[String],
+    mode: BulkCategoryMode,
+    target_id: &str,
+) -> Vec<String> {
+    let mut next = current.to_vec();
+    match mode {
+        BulkCategoryMode::Add => {
+            if !next.iter().any(|id| id == target_id) {
+                next.push(target_id.to_string());
+            }
+        }
+        BulkCategoryMode::Remove => {
+            next.retain(|id| id != target_id);
+        }
+        BulkCategoryMode::Replace => {
+            next.clear();
+            next.push(target_id.to_string());
+        }
+    }
+    book.normalize_contact_categories(&next)
 }
 
 pub(in crate::ui::window) fn action_check_all_visible() {

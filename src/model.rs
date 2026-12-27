@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-pub const SCHEMA_VERSION: u32 = 1;
+pub const SCHEMA_VERSION: u32 = 2;
 pub const UNCATEGORIZED_ID: &str = "uncategorized";
 pub const UNCATEGORIZED_NAME: &str = "未分類";
 
@@ -65,9 +65,10 @@ pub struct Category {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "ContactWire")]
 pub struct Contact {
     pub id: String,
-    pub category_id: String,
+    pub category_ids: Vec<String>,
     pub last_name: String,
     #[serde(default)]
     pub first_name: String,
@@ -95,6 +96,79 @@ pub struct Contact {
     pub created_at: String,
     #[serde(default)]
     pub updated_at: String,
+}
+
+/// v1（単一 `category_id`）と v2（複数 `category_ids`）の両方を受け入れるデシリアライズ専用型。
+#[derive(Deserialize)]
+struct ContactWire {
+    #[serde(default)]
+    id: String,
+    #[serde(default)]
+    category_ids: Vec<String>,
+    #[serde(default)]
+    category_id: Option<String>,
+    #[serde(default)]
+    last_name: String,
+    #[serde(default)]
+    first_name: String,
+    #[serde(default)]
+    last_name_kana: String,
+    #[serde(default)]
+    first_name_kana: String,
+    #[serde(default)]
+    email: String,
+    #[serde(default)]
+    phone: String,
+    #[serde(default)]
+    postal_code: String,
+    #[serde(default)]
+    prefecture: String,
+    #[serde(default)]
+    city: String,
+    #[serde(default)]
+    street: String,
+    #[serde(default)]
+    building: String,
+    #[serde(default)]
+    memo: String,
+    #[serde(default)]
+    created_at: String,
+    #[serde(default)]
+    updated_at: String,
+}
+
+impl From<ContactWire> for Contact {
+    fn from(w: ContactWire) -> Self {
+        let category_ids = if !w.category_ids.is_empty() {
+            w.category_ids
+        } else if let Some(cid) = w.category_id {
+            if cid.trim().is_empty() {
+                Vec::new()
+            } else {
+                vec![cid]
+            }
+        } else {
+            Vec::new()
+        };
+        Self {
+            id: w.id,
+            category_ids,
+            last_name: w.last_name,
+            first_name: w.first_name,
+            last_name_kana: w.last_name_kana,
+            first_name_kana: w.first_name_kana,
+            email: w.email,
+            phone: w.phone,
+            postal_code: w.postal_code,
+            prefecture: w.prefecture,
+            city: w.city,
+            street: w.street,
+            building: w.building,
+            memo: w.memo,
+            created_at: w.created_at,
+            updated_at: w.updated_at,
+        }
+    }
 }
 
 impl Contact {
@@ -180,6 +254,33 @@ impl AddressBook {
             .unwrap_or(UNCATEGORIZED_NAME)
     }
 
+    /// 連絡先の複数カテゴリー ID を表示順で「、」区切りの表示文字列へ変換する。
+    pub fn category_names_joined(&self, category_ids: &[String]) -> String {
+        let normalized = self.normalize_contact_categories(category_ids);
+        let names: Vec<&str> = normalized.iter().map(|id| self.category_name(id)).collect();
+        names.join("、")
+    }
+
+    /// 単一連絡先のカテゴリー ID 配列を正規化する。
+    /// - 存在しない ID と重複を除去する。
+    /// - ユーザー定義カテゴリーが 1 つ以上あれば `uncategorized` を除外する。
+    /// - `self.categories` の表示順（order 昇順）へ並べる。
+    /// - 空になった場合は `vec!["uncategorized"]` を返す。
+    pub fn normalize_contact_categories(&self, raw_ids: &[String]) -> Vec<String> {
+        let selected: std::collections::HashSet<&str> =
+            raw_ids.iter().map(|s| s.as_str()).collect();
+        let mut user_cats: Vec<String> = self
+            .categories
+            .iter()
+            .filter(|c| c.id != UNCATEGORIZED_ID && selected.contains(c.id.as_str()))
+            .map(|c| c.id.clone())
+            .collect();
+        if user_cats.is_empty() {
+            user_cats.push(UNCATEGORIZED_ID.to_string());
+        }
+        user_cats
+    }
+
     /// 予約カテゴリー `uncategorized` を先頭（order=0）へ補完・固定し、
     /// 空/重複 ID および孤立連絡先を安全に修復する。
     pub fn normalize_integrity(&mut self) {
@@ -220,8 +321,12 @@ impl AddressBook {
             seen_cat_ids.insert(cat.id.clone());
         }
 
-        let valid_ids: std::collections::HashSet<String> =
-            self.categories.iter().map(|c| c.id.clone()).collect();
+        let ordered_user_ids: Vec<String> = self
+            .categories
+            .iter()
+            .filter(|c| c.id != UNCATEGORIZED_ID)
+            .map(|c| c.id.clone())
+            .collect();
         let mut seen_contact_ids = std::collections::HashSet::with_capacity(self.contacts.len());
         for contact in &mut self.contacts {
             if contact.id.trim().is_empty() || seen_contact_ids.contains(&contact.id) {
@@ -232,9 +337,17 @@ impl AddressBook {
                 contact.id = fresh;
             }
             seen_contact_ids.insert(contact.id.clone());
-            if !valid_ids.contains(contact.category_id.as_str()) {
-                contact.category_id = UNCATEGORIZED_ID.to_string();
+            let selected: std::collections::HashSet<&str> =
+                contact.category_ids.iter().map(|s| s.as_str()).collect();
+            let mut normalized: Vec<String> = ordered_user_ids
+                .iter()
+                .filter(|id| selected.contains(id.as_str()))
+                .cloned()
+                .collect();
+            if normalized.is_empty() {
+                normalized.push(UNCATEGORIZED_ID.to_string());
             }
+            contact.category_ids = normalized;
         }
         self.schema_version = SCHEMA_VERSION;
     }
@@ -476,13 +589,13 @@ mod tests {
             contacts: vec![
                 Contact {
                     id: "1".into(),
-                    category_id: "missing".into(),
+                    category_ids: vec!["missing".into()],
                     last_name: "佐藤".into(),
                     ..Default::default()
                 },
                 Contact {
                     id: "2".into(),
-                    category_id: "work".into(),
+                    category_ids: vec!["work".into(), UNCATEGORIZED_ID.into(), "personal".into()],
                     last_name: "鈴木".into(),
                     ..Default::default()
                 },
@@ -495,8 +608,13 @@ mod tests {
         assert_eq!(book.categories[1].order, 1);
         assert_eq!(book.categories[2].id, "work");
         assert_eq!(book.categories[2].order, 2);
-        assert_eq!(book.contacts[0].category_id, UNCATEGORIZED_ID);
-        assert_eq!(book.contacts[1].category_id, "work");
+        assert_eq!(book.contacts[0].category_ids, vec![UNCATEGORIZED_ID]);
+        // ユーザー定義カテゴリーがあるため未分類は除外され、order 順（personal -> work）に並ぶ
+        assert_eq!(book.contacts[1].category_ids, vec!["personal", "work"]);
+        assert_eq!(
+            book.category_names_joined(&book.contacts[1].category_ids),
+            "個人、仕事"
+        );
     }
 
     #[test]
@@ -528,19 +646,19 @@ mod tests {
             contacts: vec![
                 Contact {
                     id: "".into(),
-                    category_id: "dup".into(),
+                    category_ids: vec!["dup".into()],
                     last_name: "A".into(),
                     ..Default::default()
                 },
                 Contact {
                     id: "same".into(),
-                    category_id: "dup".into(),
+                    category_ids: vec!["dup".into()],
                     last_name: "B".into(),
                     ..Default::default()
                 },
                 Contact {
                     id: "same".into(),
-                    category_id: "dup".into(),
+                    category_ids: vec!["dup".into()],
                     last_name: "C".into(),
                     ..Default::default()
                 },
@@ -603,6 +721,7 @@ mod tests {
         }"#;
         let c: Contact = serde_json::from_str(legacy_json).expect("legacy json should deserialize");
         assert_eq!(c.last_name, "山田");
+        assert_eq!(c.category_ids, vec!["uncategorized"]);
         assert_eq!(c.memo, "");
     }
 }

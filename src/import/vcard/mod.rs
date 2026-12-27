@@ -66,7 +66,7 @@ impl ImportedContactDraft {
     pub fn into_contact(self, category_id: &str, now_iso: &str) -> Contact {
         Contact {
             id: new_uuid_v4(),
-            category_id: category_id.to_string(),
+            category_ids: vec![category_id.to_string()],
             last_name: self.last_name,
             first_name: self.first_name,
             last_name_kana: self.last_name_kana,
@@ -519,7 +519,7 @@ mod tests {
     fn test_roundtrip_quickcard_vcard_export_and_import() {
         let c1 = Contact {
             id: "1".into(),
-            category_id: "uncategorized".into(),
+            category_ids: vec!["uncategorized".into()],
             last_name: "山田;家".into(),
             first_name: "太郎,Jr".into(),
             last_name_kana: "ヤマダ".into(),
@@ -535,7 +535,7 @@ mod tests {
         };
         let c2 = Contact {
             id: "2".into(),
-            category_id: "uncategorized".into(),
+            category_ids: vec!["uncategorized".into()],
             last_name: "鈴木".into(),
             first_name: "花子".into(),
             last_name_kana: "スズキ".into(),

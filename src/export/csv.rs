@@ -37,8 +37,9 @@ pub fn format_contacts_csv(book: &AddressBook, contacts: &[&Contact]) -> String 
     out.push_str("\r\n");
 
     for c in contacts {
+        let cat_names = book.category_names_joined(&c.category_ids);
         let fields = [
-            book.category_name(&c.category_id),
+            cat_names.as_str(),
             c.last_name.as_str(),
             c.first_name.as_str(),
             c.last_name_kana.as_str(),
@@ -95,9 +96,14 @@ mod tests {
             name: "仕事, 取引先".into(),
             order: 1,
         });
+        book.categories.push(Category {
+            id: "vip".into(),
+            name: "重要".into(),
+            order: 2,
+        });
         let c1 = Contact {
             id: "1".into(),
-            category_id: "work".into(),
+            category_ids: vec!["work".into(), "vip".into()],
             last_name: "山田".into(),
             first_name: "太郎".into(),
             last_name_kana: "ヤマダ".into(),
@@ -115,7 +121,7 @@ mod tests {
         };
         let c2 = Contact {
             id: "2".into(),
-            category_id: UNCATEGORIZED_ID.into(),
+            category_ids: vec![UNCATEGORIZED_ID.into()],
             last_name: "佐藤".into(),
             ..Default::default()
         };
@@ -132,7 +138,7 @@ mod tests {
         );
         assert_eq!(
             lines[1],
-            "\"仕事, 取引先\",山田,太郎,ヤマダ,タロウ,yamada@example.com,090-1234-5678,750-0001,山口県,下関市,○○町1-2-3,\"ビル \"\"A\"\"\",\"紹介, \"\"重要\"\"\""
+            "\"仕事, 取引先、重要\",山田,太郎,ヤマダ,タロウ,yamada@example.com,090-1234-5678,750-0001,山口県,下関市,○○町1-2-3,\"ビル \"\"A\"\"\",\"紹介, \"\"重要\"\"\""
         );
         assert_eq!(lines[2], "未分類,佐藤,,,,,,,,,,,");
         assert_eq!(lines[3], "");

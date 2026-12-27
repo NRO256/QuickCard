@@ -96,7 +96,7 @@ pub fn filter_and_sort_indices_with_missing(
         .iter()
         .enumerate()
         .filter(|(_, c)| {
-            (show_all || c.category_id == category_id)
+            (show_all || c.category_ids.iter().any(|id| id == category_id))
                 && missing_filter.matches(c)
                 && contact_matches_tokens(c, &tokens)
         })
@@ -197,11 +197,16 @@ mod tests {
                     name: "仕事".into(),
                     order: 1,
                 },
+                Category {
+                    id: "club".into(),
+                    name: "役員会".into(),
+                    order: 2,
+                },
             ],
             contacts: vec![
                 Contact {
                     id: "1".into(),
-                    category_id: "work".into(),
+                    category_ids: vec!["work".into(), "club".into()],
                     last_name: "山田".into(),
                     first_name: "太郎".into(),
                     last_name_kana: "ヤマダ".into(),
@@ -214,7 +219,7 @@ mod tests {
                 },
                 Contact {
                     id: "2".into(),
-                    category_id: UNCATEGORIZED_ID.into(),
+                    category_ids: vec![UNCATEGORIZED_ID.into()],
                     last_name: "安藤".into(),
                     first_name: "花子".into(),
                     last_name_kana: "アンドウ".into(),
@@ -225,7 +230,7 @@ mod tests {
                 },
                 Contact {
                     id: "3".into(),
-                    category_id: "work".into(),
+                    category_ids: vec!["work".into()],
                     last_name: "佐藤".into(),
                     first_name: "次郎".into(),
                     // フリガナ未入力でフォールバック確認
@@ -277,6 +282,8 @@ mod tests {
 
         let work_only = filter_and_sort_indices(&book, "work", "", SortKey::Kana, SortOrder::Asc);
         assert_eq!(work_only, vec![0, 2]);
+        let club_only = filter_and_sort_indices(&book, "club", "", SortKey::Kana, SortOrder::Asc);
+        assert_eq!(club_only, vec![0]);
         let mut checked = HashSet::new();
         checked.insert("1".to_string());
         checked.insert("2".to_string());
@@ -289,7 +296,7 @@ mod tests {
         for i in 0..1000usize {
             book.contacts.push(Contact {
                 id: format!("id-{i:04}"),
-                category_id: UNCATEGORIZED_ID.into(),
+                category_ids: vec![UNCATEGORIZED_ID.into()],
                 last_name: format!("山田{i:04}"),
                 first_name: "太郎".into(),
                 last_name_kana: format!("ヤマダ{:04}", 999 - i),

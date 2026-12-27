@@ -2,12 +2,17 @@
 
 use std::cell::Cell;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::ptr::null_mut;
+use std::ptr::{null, null_mut};
 
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::UI::Controls::{
+    LVCF_WIDTH, LVCOLUMNW, LVITEMW, LVS_REPORT, LVS_SHOWSELALWAYS, LVS_SINGLESEL, NMHDR, NMLISTVIEW,
+};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GetParent, GetWindowTextLengthW, SendMessageW, WM_CLOSE, WM_COMMAND, WM_CREATE,
+    CreateWindowExW, GetParent, GetWindowTextLengthW, SendMessageW, WM_CLOSE, WM_COMMAND,
+    WM_CREATE, WM_NOTIFY, WS_CHILD, WS_CLIPSIBLINGS, WS_TABSTOP, WS_VISIBLE,
 };
 
 use quickcard::history::UndoHistory;
@@ -22,6 +27,7 @@ use super::super::helpers::{
     get_window_text, scale_dpi, send_set_font, set_edit_cue_banner, set_window_text, show_error,
     with_wide,
 };
+use super::super::listview::apply_listview_theme;
 use super::super::theme::get_paint_theme;
 use super::super::uia;
 use super::modal::{
@@ -109,8 +115,55 @@ struct ContactDialogState {
     history: UndoHistory<RawContactInput>,
     last_snapshot: RawContactInput,
     suppress_history: bool,
+    suppress_cat_notify: bool,
     result: Option<ValidatedContactInput>,
     done: Cell<bool>,
+}
+
+const LVS_NOCOLUMNHEADER: u32 = 0x4000;
+const LVM_GETITEMSTATE: u32 = 0x102C;
+
+unsafe fn is_cat_row_checked(hwnd_list: HWND, idx: usize) -> bool {
+    let state = unsafe {
+        SendMessageW(
+            hwnd_list,
+            LVM_GETITEMSTATE,
+            idx,
+            LVIS_STATEIMAGEMASK as LPARAM,
+        )
+    } as u32;
+    (state >> 12) == 2
+}
+
+unsafe fn set_cat_row_checked(hwnd_list: HWND, idx: usize, checked: bool) {
+    let mut item: LVITEMW = unsafe { core::mem::zeroed() };
+    item.stateMask = LVIS_STATEIMAGEMASK;
+    item.state = if checked { 2 << 12 } else { 1 << 12 };
+    unsafe {
+        SendMessageW(
+            hwnd_list,
+            LVM_SETITEMSTATE,
+            idx,
+            (&raw const item) as LPARAM,
+        );
+    }
+}
+
+unsafe fn apply_cat_checks(st: &mut ContactDialogState, category_ids: &[String]) {
+    st.suppress_cat_notify = true;
+    let has_user = st
+        .categories
+        .iter()
+        .any(|c| c.id != UNCATEGORIZED_ID && category_ids.contains(&c.id));
+    for (i, cat) in st.categories.iter().enumerate() {
+        let checked = if cat.id == UNCATEGORIZED_ID {
+            !has_user
+        } else {
+            category_ids.contains(&cat.id)
+        };
+        unsafe { set_cat_row_checked(st.hwnd_cat, i, checked) };
+    }
+    st.suppress_cat_notify = false;
 }
 
 /// `CBS_DROPDOWN` の `CBN_SELCHANGE` 発火時点では内部 EDIT のテキストがまだ旧値のままのため、
@@ -143,14 +196,17 @@ unsafe fn capture_raw_input_with_pref(
     st: &ContactDialogState,
     pref_override: Option<String>,
 ) -> RawContactInput {
-    let cat_idx = unsafe { SendMessageW(st.hwnd_cat, CB_GETCURSEL, 0, 0) };
-    let category_id = if cat_idx >= 0 && (cat_idx as usize) < st.categories.len() {
-        st.categories[cat_idx as usize].id.clone()
-    } else {
-        UNCATEGORIZED_ID.to_string()
-    };
+    let mut category_ids = Vec::new();
+    for (i, cat) in st.categories.iter().enumerate() {
+        if cat.id != UNCATEGORIZED_ID && unsafe { is_cat_row_checked(st.hwnd_cat, i) } {
+            category_ids.push(cat.id.clone());
+        }
+    }
+    if category_ids.is_empty() {
+        category_ids.push(UNCATEGORIZED_ID.to_string());
+    }
     RawContactInput {
-        category_id,
+        category_ids,
         last_name: get_window_text(st.hwnd_last),
         first_name: get_window_text(st.hwnd_first),
         last_name_kana: get_window_text(st.hwnd_kana_last),
@@ -172,14 +228,7 @@ unsafe fn capture_raw_input(st: &ContactDialogState) -> RawContactInput {
 
 unsafe fn apply_raw_input(st: &mut ContactDialogState, snap: &RawContactInput) {
     st.suppress_history = true;
-    let cat_idx = st
-        .categories
-        .iter()
-        .position(|c| c.id == snap.category_id)
-        .unwrap_or(0);
-    unsafe {
-        SendMessageW(st.hwnd_cat, CB_SETCURSEL, cat_idx, 0);
-    }
+    unsafe { apply_cat_checks(st, &snap.category_ids) };
     set_window_text(st.hwnd_last, &snap.last_name);
     set_window_text(st.hwnd_first, &snap.first_name);
     set_window_text(st.hwnd_kana_last, &snap.last_name_kana);
@@ -250,17 +299,17 @@ unsafe fn init_contact_controls(hwnd: HWND, st: &mut ContactDialogState) {
     let font = get_paint_theme().font;
 
     let lay = FieldLayout {
-        margin: scale_dpi(16, dpi),
+        margin: scale_dpi(12, dpi),
         label_w: scale_dpi(148, dpi),
-        field_x: scale_dpi(16, dpi) + scale_dpi(148, dpi) + scale_dpi(8, dpi),
-        field_w: scale_dpi(310, dpi),
+        field_x: scale_dpi(12, dpi) + scale_dpi(148, dpi) + scale_dpi(8, dpi),
+        field_w: scale_dpi(314, dpi),
         ctrl_h: scale_dpi(24, dpi),
-        row_h: scale_dpi(30, dpi),
+        row_h: scale_dpi(28, dpi),
         font,
     };
     let mut y = lay.margin;
 
-    // 1. カテゴリー（CBS_DROPDOWNLIST）
+    // 1. カテゴリー（チェックボックス付き SysListView32・複数選択対応）
     let l_cat = create_label(
         hwnd,
         "カテゴリー(&C):",
@@ -268,25 +317,62 @@ unsafe fn init_contact_controls(hwnd: HWND, st: &mut ContactDialogState) {
         201,
     );
     send_set_font(l_cat, font);
-    st.hwnd_cat = create_combobox(
-        hwnd,
-        (lay.field_x, y, lay.field_w, scale_dpi(200, dpi)),
-        IDC_CAT,
-        false,
-    );
-    let mut sel_idx = 0usize;
+    let cat_list_h = scale_dpi(74, dpi);
+    st.hwnd_cat = with_wide("SysListView32", |cls| unsafe {
+        CreateWindowExW(
+            WS_EX_CLIENTEDGE,
+            cls,
+            null(),
+            WS_CHILD
+                | WS_VISIBLE
+                | WS_TABSTOP
+                | WS_CLIPSIBLINGS
+                | LVS_REPORT
+                | LVS_NOCOLUMNHEADER
+                | LVS_SINGLESEL
+                | LVS_SHOWSELALWAYS,
+            lay.field_x,
+            y,
+            lay.field_w,
+            cat_list_h,
+            hwnd,
+            IDC_CAT as _,
+            GetModuleHandleW(null()),
+            null(),
+        )
+    });
+    send_set_font(st.hwnd_cat, font);
+    unsafe {
+        let ex = LVS_EX_CHECKBOXES | LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER;
+        SendMessageW(
+            st.hwnd_cat,
+            LVM_SETEXTENDEDLISTVIEWSTYLE,
+            ex as WPARAM,
+            ex as LPARAM,
+        );
+        let mut col: LVCOLUMNW = core::mem::zeroed();
+        col.mask = LVCF_WIDTH;
+        col.cx = (lay.field_w - scale_dpi(24, dpi)).max(scale_dpi(120, dpi));
+        SendMessageW(
+            st.hwnd_cat,
+            LVM_INSERTCOLUMNW,
+            0,
+            (&raw const col) as LPARAM,
+        );
+    }
+    apply_listview_theme(st.hwnd_cat);
+    st.suppress_cat_notify = true;
     for (i, cat) in st.categories.iter().enumerate() {
         with_wide(&cat.name, |p| unsafe {
-            SendMessageW(st.hwnd_cat, CB_ADDSTRING, 0, p as LPARAM);
+            let mut item: LVITEMW = core::mem::zeroed();
+            item.mask = LVIF_TEXT;
+            item.iItem = i as i32;
+            item.pszText = p.cast_mut();
+            SendMessageW(st.hwnd_cat, LVM_INSERTITEMW, 0, (&raw const item) as LPARAM);
         });
-        if cat.id == st.initial.category_id {
-            sel_idx = i;
-        }
     }
-    unsafe {
-        SendMessageW(st.hwnd_cat, CB_SETCURSEL, sel_idx, 0);
-    }
-    y += lay.row_h;
+    unsafe { apply_cat_checks(st, &st.initial.category_ids.clone()) };
+    y += cat_list_h + scale_dpi(6, dpi);
 
     // 2〜8. 名前・フリガナ・連絡先・郵便番号
     st.hwnd_last = lay.add_text_field(
@@ -534,6 +620,70 @@ unsafe fn handle_contact_command(hwnd: HWND, st: &mut ContactDialogState, id: u1
     }
 }
 
+unsafe fn handle_contact_notify(st: &mut ContactDialogState, l_param: LPARAM) {
+    if l_param == 0 || st.suppress_cat_notify {
+        return;
+    }
+    let nmhdr = unsafe { &*(l_param as *const NMHDR) };
+    if nmhdr.idFrom != IDC_CAT || nmhdr.code != LVN_ITEMCHANGED {
+        return;
+    }
+    let nmlv = unsafe { &*(l_param as *const NMLISTVIEW) };
+    if ((nmlv.uOldState ^ nmlv.uNewState) & LVIS_STATEIMAGEMASK) == 0 {
+        return;
+    }
+    let idx = nmlv.iItem;
+    if idx < 0 || (idx as usize) >= st.categories.len() {
+        return;
+    }
+    let idx = idx as usize;
+    let is_now_checked = (nmlv.uNewState >> 12) == 2;
+    let is_uncat = st.categories[idx].id == UNCATEGORIZED_ID;
+
+    st.suppress_cat_notify = true;
+    if is_uncat {
+        if is_now_checked {
+            // 「未分類」をオンにしたら他のカテゴリーをすべてオフにする
+            for i in 0..st.categories.len() {
+                if i != idx {
+                    unsafe { set_cat_row_checked(st.hwnd_cat, i, false) };
+                }
+            }
+        } else {
+            // 他のカテゴリーが 1 つも選ばれていなければ「未分類」を維持する
+            let any_other = (0..st.categories.len())
+                .any(|i| i != idx && unsafe { is_cat_row_checked(st.hwnd_cat, i) });
+            if !any_other {
+                unsafe { set_cat_row_checked(st.hwnd_cat, idx, true) };
+            }
+        }
+    } else if is_now_checked {
+        // ユーザーカテゴリーをオンにしたら「未分類」をオフにする
+        if let Some(uncat_idx) = st.categories.iter().position(|c| c.id == UNCATEGORIZED_ID) {
+            unsafe { set_cat_row_checked(st.hwnd_cat, uncat_idx, false) };
+        }
+    } else {
+        // すべてのユーザーカテゴリーがオフになったら「未分類」を自動オンにする
+        let any_user = st.categories.iter().enumerate().any(|(i, c)| {
+            c.id != UNCATEGORIZED_ID && unsafe { is_cat_row_checked(st.hwnd_cat, i) }
+        });
+        if !any_user
+            && let Some(uncat_idx) = st.categories.iter().position(|c| c.id == UNCATEGORIZED_ID)
+        {
+            unsafe { set_cat_row_checked(st.hwnd_cat, uncat_idx, true) };
+        }
+    }
+    st.suppress_cat_notify = false;
+
+    if !st.suppress_history {
+        let current = unsafe { capture_raw_input(st) };
+        if current != st.last_snapshot {
+            let prev = core::mem::replace(&mut st.last_snapshot, current);
+            st.history.push("入力変更", prev);
+        }
+    }
+}
+
 unsafe extern "system" fn contact_wnd_proc(
     hwnd: HWND,
     msg: u32,
@@ -562,6 +712,12 @@ unsafe extern "system" fn contact_wnd_proc(
                 handle_contact_command(hwnd, &mut *st_ptr, id, code);
                 0
             }
+            WM_NOTIFY => {
+                if let Some(st_ptr) = get_modal_data::<ContactDialogState>(hwnd) {
+                    handle_contact_notify(&mut *st_ptr, l_param);
+                }
+                0
+            }
             WM_CLOSE => {
                 if let Some(st_ptr) = get_modal_data::<ContactDialogState>(hwnd) {
                     (*st_ptr).done.set(true);
@@ -585,7 +741,7 @@ pub(crate) fn show_contact_dialog(
     let is_edit = existing.is_some();
     let initial = match existing {
         Some(c) => RawContactInput {
-            category_id: c.category_id.clone(),
+            category_ids: c.category_ids.clone(),
             last_name: c.last_name.clone(),
             first_name: c.first_name.clone(),
             last_name_kana: c.last_name_kana.clone(),
@@ -600,11 +756,13 @@ pub(crate) fn show_contact_dialog(
             memo: c.memo.clone(),
         },
         None => RawContactInput {
-            category_id: if initial_category_id == "all" || initial_category_id.is_empty() {
-                UNCATEGORIZED_ID.to_string()
-            } else {
-                initial_category_id.to_string()
-            },
+            category_ids: vec![
+                if initial_category_id == "all" || initial_category_id.is_empty() {
+                    UNCATEGORIZED_ID.to_string()
+                } else {
+                    initial_category_id.to_string()
+                },
+            ],
             ..Default::default()
         },
     };
@@ -627,6 +785,7 @@ pub(crate) fn show_contact_dialog(
         hwnd_memo: null_mut(),
         history: UndoHistory::default(),
         suppress_history: true,
+        suppress_cat_notify: false,
         result: None,
         done: Cell::new(false),
     };
@@ -639,7 +798,7 @@ pub(crate) fn show_contact_dialog(
         CLASS_NAME,
         title,
         parent,
-        (498, 464),
+        (498, 480),
         false,
         (&raw mut state).cast(),
     );
