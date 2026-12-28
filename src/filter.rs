@@ -168,7 +168,11 @@ pub fn count_hidden_checked(
     }
     let visible_checked = visible_indices
         .iter()
-        .filter(|&&i| checked_ids.contains(&book.contacts[i].id))
+        .filter(|&&i| {
+            book.contacts
+                .get(i)
+                .is_some_and(|c| checked_ids.contains(&c.id))
+        })
         .count();
     let total_checked = book
         .contacts
@@ -288,6 +292,8 @@ mod tests {
         checked.insert("1".to_string());
         checked.insert("2".to_string());
         assert_eq!(count_hidden_checked(&book, &work_only, &checked), 1);
+        // 範囲外インデックスが混入してもパニックしないこと
+        assert_eq!(count_hidden_checked(&book, &[0, 999], &checked), 1);
     }
 
     #[test]

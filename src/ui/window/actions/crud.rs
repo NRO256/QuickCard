@@ -4,12 +4,12 @@ use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::UI::WindowsAndMessaging::SendMessageW;
 
 use quickcard::filter::{ALL_CATEGORIES_ID, checked_contacts_sorted, count_hidden_checked};
-use quickcard::model::{Contact, new_uuid_v4, now_iso8601_local};
+use quickcard::model::{
+    BulkCategoryMode, Contact, compute_bulk_next_categories, new_uuid_v4, now_iso8601_local,
+};
 
 use super::{notify_read_only_blocked, persist_config_if_writable, try_commit_book_change};
-use crate::ui::dialogs::category::{
-    BulkCategoryMode, show_bulk_move_dialog, show_category_manager_dialog,
-};
+use crate::ui::dialogs::category::{show_bulk_move_dialog, show_category_manager_dialog};
 use crate::ui::dialogs::contact::show_contact_dialog;
 use crate::ui::ffi_ext::*;
 use crate::ui::helpers::{confirm_yes_no_default_no, show_info};
@@ -46,24 +46,7 @@ pub(in crate::ui::window) fn action_new_contact(hwnd: HWND) {
         let normalized_cats =
             with_state(|s| s.book.normalize_contact_categories(&valid.category_ids))
                 .unwrap_or_else(|| valid.category_ids.clone());
-        let contact = Contact {
-            id: new_id.clone(),
-            category_ids: normalized_cats.clone(),
-            last_name: valid.last_name,
-            first_name: valid.first_name,
-            last_name_kana: valid.last_name_kana,
-            first_name_kana: valid.first_name_kana,
-            email: valid.email,
-            phone: valid.phone,
-            postal_code: valid.postal_code,
-            prefecture: valid.prefecture,
-            city: valid.city,
-            street: valid.street,
-            building: valid.building,
-            memo: valid.memo,
-            created_at: now.clone(),
-            updated_at: now,
-        };
+        let contact = Contact::from_validated(new_id.clone(), normalized_cats.clone(), valid, now);
         let name_for_msg = contact.display_name();
         if try_commit_book_change(hwnd, "連絡先の登録", |book| {
             book.contacts.push(contact);
@@ -109,20 +92,7 @@ pub(in crate::ui::window) fn action_edit_contact(hwnd: HWND) {
         let existing_norm =
             with_state(|s| s.book.normalize_contact_categories(&existing.category_ids))
                 .unwrap_or_else(|| existing.category_ids.clone());
-        let unchanged = existing_norm == normalized_cats
-            && existing.last_name == valid.last_name
-            && existing.first_name == valid.first_name
-            && existing.last_name_kana == valid.last_name_kana
-            && existing.first_name_kana == valid.first_name_kana
-            && existing.email == valid.email
-            && existing.phone == valid.phone
-            && existing.postal_code == valid.postal_code
-            && existing.prefecture == valid.prefecture
-            && existing.city == valid.city
-            && existing.street == valid.street
-            && existing.building == valid.building
-            && existing.memo == valid.memo;
-        if unchanged {
+        if valid.matches_fields(&existing, &existing_norm, &normalized_cats) {
             refresh_status_only(Some("変更はありませんでした。"), true);
             restore_list_focus();
             return;
@@ -132,20 +102,7 @@ pub(in crate::ui::window) fn action_edit_contact(hwnd: HWND) {
         let mut display = String::new();
         if try_commit_book_change(hwnd, "連絡先の編集", |book| {
             if let Some(c) = book.contacts.iter_mut().find(|c| c.id == target_id) {
-                c.category_ids = normalized_cats.clone();
-                c.last_name = valid.last_name;
-                c.first_name = valid.first_name;
-                c.last_name_kana = valid.last_name_kana;
-                c.first_name_kana = valid.first_name_kana;
-                c.email = valid.email;
-                c.phone = valid.phone;
-                c.postal_code = valid.postal_code;
-                c.prefecture = valid.prefecture;
-                c.city = valid.city;
-                c.street = valid.street;
-                c.building = valid.building;
-                c.memo = valid.memo;
-                c.updated_at = now;
+                c.apply_validated(normalized_cats.clone(), valid, now);
                 display = c.display_name();
             }
         }) {
@@ -452,35 +409,13 @@ pub(in crate::ui::window) fn action_bulk_move_category(hwnd: HWND) {
     restore_list_focus();
 }
 
-fn compute_bulk_next_categories(
-    book: &quickcard::model::AddressBook,
-    current: &[String],
-    mode: BulkCategoryMode,
-    target_id: &str,
-) -> Vec<String> {
-    let mut next = current.to_vec();
-    match mode {
-        BulkCategoryMode::Add => {
-            if !next.iter().any(|id| id == target_id) {
-                next.push(target_id.to_string());
-            }
-        }
-        BulkCategoryMode::Remove => {
-            next.retain(|id| id != target_id);
-        }
-        BulkCategoryMode::Replace => {
-            next.clear();
-            next.push(target_id.to_string());
-        }
-    }
-    book.normalize_contact_categories(&next)
-}
-
 pub(in crate::ui::window) fn action_check_all_visible() {
     let (visible_len, added) = with_state_mut(|s| {
         let mut count = 0usize;
         for &idx in &s.visible_indices {
-            if s.checked_ids.insert(s.book.contacts[idx].id.clone()) {
+            if let Some(contact) = s.book.contacts.get(idx)
+                && s.checked_ids.insert(contact.id.clone())
+            {
                 count += 1;
             }
         }
@@ -513,6 +448,10 @@ pub(in crate::ui::window) fn action_uncheck_all() {
         n
     })
     .unwrap_or(0);
+    if removed == 0 {
+        refresh_status_only(Some("チェック済みの連絡先はありません。"), true);
+        return;
+    }
     if let Some(hwnd_list) = with_ui(|u| u.hwnd_list) {
         let _guard = RepopulatingGuard::enter();
         let n = unsafe { SendMessageW(hwnd_list, LVM_GETITEMCOUNT, 0, 0) } as usize;

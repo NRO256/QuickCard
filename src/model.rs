@@ -213,6 +213,102 @@ impl Contact {
             || !self.street.trim().is_empty()
             || !self.building.trim().is_empty()
     }
+
+    /// 検証済み入力値から新規 `Contact` を構築する。
+    pub fn from_validated(
+        id: String,
+        category_ids: Vec<String>,
+        valid: crate::validation::ValidatedContactInput,
+        now: String,
+    ) -> Self {
+        Self {
+            id,
+            category_ids,
+            last_name: valid.last_name,
+            first_name: valid.first_name,
+            last_name_kana: valid.last_name_kana,
+            first_name_kana: valid.first_name_kana,
+            email: valid.email,
+            phone: valid.phone,
+            postal_code: valid.postal_code,
+            prefecture: valid.prefecture,
+            city: valid.city,
+            street: valid.street,
+            building: valid.building,
+            memo: valid.memo,
+            created_at: now.clone(),
+            updated_at: now,
+        }
+    }
+
+    /// 検証済み入力値で既存 `Contact` の全編集項目と更新日時を上書きする。
+    pub fn apply_validated(
+        &mut self,
+        category_ids: Vec<String>,
+        valid: crate::validation::ValidatedContactInput,
+        now: String,
+    ) {
+        self.category_ids = category_ids;
+        self.last_name = valid.last_name;
+        self.first_name = valid.first_name;
+        self.last_name_kana = valid.last_name_kana;
+        self.first_name_kana = valid.first_name_kana;
+        self.email = valid.email;
+        self.phone = valid.phone;
+        self.postal_code = valid.postal_code;
+        self.prefecture = valid.prefecture;
+        self.city = valid.city;
+        self.street = valid.street;
+        self.building = valid.building;
+        self.memo = valid.memo;
+        self.updated_at = now;
+    }
+}
+
+/// 一括カテゴリー変更の操作種別。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BulkCategoryMode {
+    Add,
+    Remove,
+    Replace,
+}
+
+/// 一括カテゴリー変更後の正規化済みカテゴリー ID 配列を算出する。
+pub fn compute_bulk_next_categories(
+    book: &AddressBook,
+    current: &[String],
+    mode: BulkCategoryMode,
+    target_id: &str,
+) -> Vec<String> {
+    let mut next = current.to_vec();
+    match mode {
+        BulkCategoryMode::Add => {
+            if !next.iter().any(|id| id == target_id) {
+                next.push(target_id.to_string());
+            }
+        }
+        BulkCategoryMode::Remove => {
+            next.retain(|id| id != target_id);
+        }
+        BulkCategoryMode::Replace => {
+            next.clear();
+            next.push(target_id.to_string());
+        }
+    }
+    book.normalize_contact_categories(&next)
+}
+
+fn normalize_category_ids_with_order(raw_ids: &[String], ordered_user_ids: &[&str]) -> Vec<String> {
+    let selected: std::collections::HashSet<&str> = raw_ids.iter().map(|s| s.as_str()).collect();
+    let mut user_cats: Vec<String> = ordered_user_ids
+        .iter()
+        .filter(|&&id| selected.contains(id))
+        .map(|&id| id.to_string())
+        .collect();
+    if user_cats.is_empty() {
+        user_cats.push(UNCATEGORIZED_ID.to_string());
+    }
+    user_cats
 }
 
 fn join_two(a: &str, b: &str) -> String {
@@ -267,18 +363,13 @@ impl AddressBook {
     /// - `self.categories` の表示順（order 昇順）へ並べる。
     /// - 空になった場合は `vec!["uncategorized"]` を返す。
     pub fn normalize_contact_categories(&self, raw_ids: &[String]) -> Vec<String> {
-        let selected: std::collections::HashSet<&str> =
-            raw_ids.iter().map(|s| s.as_str()).collect();
-        let mut user_cats: Vec<String> = self
+        let ordered_user_ids: Vec<&str> = self
             .categories
             .iter()
-            .filter(|c| c.id != UNCATEGORIZED_ID && selected.contains(c.id.as_str()))
-            .map(|c| c.id.clone())
+            .filter(|c| c.id != UNCATEGORIZED_ID)
+            .map(|c| c.id.as_str())
             .collect();
-        if user_cats.is_empty() {
-            user_cats.push(UNCATEGORIZED_ID.to_string());
-        }
-        user_cats
+        normalize_category_ids_with_order(raw_ids, &ordered_user_ids)
     }
 
     /// 予約カテゴリー `uncategorized` を先頭（order=0）へ補完・固定し、
@@ -327,6 +418,7 @@ impl AddressBook {
             .filter(|c| c.id != UNCATEGORIZED_ID)
             .map(|c| c.id.clone())
             .collect();
+        let ordered_user_refs: Vec<&str> = ordered_user_ids.iter().map(|s| s.as_str()).collect();
         let mut seen_contact_ids = std::collections::HashSet::with_capacity(self.contacts.len());
         for contact in &mut self.contacts {
             if contact.id.trim().is_empty() || seen_contact_ids.contains(&contact.id) {
@@ -337,17 +429,8 @@ impl AddressBook {
                 contact.id = fresh;
             }
             seen_contact_ids.insert(contact.id.clone());
-            let selected: std::collections::HashSet<&str> =
-                contact.category_ids.iter().map(|s| s.as_str()).collect();
-            let mut normalized: Vec<String> = ordered_user_ids
-                .iter()
-                .filter(|id| selected.contains(id.as_str()))
-                .cloned()
-                .collect();
-            if normalized.is_empty() {
-                normalized.push(UNCATEGORIZED_ID.to_string());
-            }
-            contact.category_ids = normalized;
+            contact.category_ids =
+                normalize_category_ids_with_order(&contact.category_ids, &ordered_user_refs);
         }
         self.schema_version = SCHEMA_VERSION;
     }
@@ -723,5 +806,132 @@ mod tests {
         assert_eq!(c.last_name, "山田");
         assert_eq!(c.category_ids, vec!["uncategorized"]);
         assert_eq!(c.memo, "");
+    }
+
+    #[test]
+    fn test_compute_bulk_next_categories_all_modes() {
+        let book = AddressBook {
+            schema_version: SCHEMA_VERSION,
+            categories: vec![
+                Category {
+                    id: UNCATEGORIZED_ID.into(),
+                    name: UNCATEGORIZED_NAME.into(),
+                    order: 0,
+                },
+                Category {
+                    id: "work".into(),
+                    name: "仕事".into(),
+                    order: 1,
+                },
+                Category {
+                    id: "club".into(),
+                    name: "役員会".into(),
+                    order: 2,
+                },
+            ],
+            contacts: Vec::new(),
+        };
+
+        // Add: 未分類 → 仕事（未分類は自動除外）
+        assert_eq!(
+            compute_bulk_next_categories(
+                &book,
+                &[UNCATEGORIZED_ID.into()],
+                BulkCategoryMode::Add,
+                "work"
+            ),
+            vec!["work"]
+        );
+        // Add: 役員会 + 仕事 → order 順で [仕事, 役員会]
+        assert_eq!(
+            compute_bulk_next_categories(&book, &["club".into()], BulkCategoryMode::Add, "work"),
+            vec!["work", "club"]
+        );
+        // Add: 既に所属しているカテゴリーの重複追加は変化なし
+        assert_eq!(
+            compute_bulk_next_categories(&book, &["work".into()], BulkCategoryMode::Add, "work"),
+            vec!["work"]
+        );
+
+        // Remove: 複数所属から 1 つ解除 → 残りを維持
+        assert_eq!(
+            compute_bulk_next_categories(
+                &book,
+                &["work".into(), "club".into()],
+                BulkCategoryMode::Remove,
+                "work"
+            ),
+            vec!["club"]
+        );
+        // Remove: 最後の 1 つを解除 → 未分類へフォールバック
+        assert_eq!(
+            compute_bulk_next_categories(&book, &["work".into()], BulkCategoryMode::Remove, "work"),
+            vec![UNCATEGORIZED_ID]
+        );
+        // Remove: 未所属カテゴリーの解除 → 変化なし
+        assert_eq!(
+            compute_bulk_next_categories(&book, &["work".into()], BulkCategoryMode::Remove, "club"),
+            vec!["work"]
+        );
+
+        // Replace: 複数所属 → 単一カテゴリーへ置換
+        assert_eq!(
+            compute_bulk_next_categories(
+                &book,
+                &["work".into(), "club".into()],
+                BulkCategoryMode::Replace,
+                "club"
+            ),
+            vec!["club"]
+        );
+        // Replace: 未分類へ置換
+        assert_eq!(
+            compute_bulk_next_categories(
+                &book,
+                &["work".into()],
+                BulkCategoryMode::Replace,
+                UNCATEGORIZED_ID
+            ),
+            vec![UNCATEGORIZED_ID]
+        );
+    }
+
+    #[test]
+    fn test_contact_from_and_apply_validated() {
+        let valid = crate::validation::ValidatedContactInput {
+            category_ids: vec!["work".into()],
+            last_name: "山田".into(),
+            first_name: "太郎".into(),
+            email: "yamada@example.com".into(),
+            memo: "初回".into(),
+            ..Default::default()
+        };
+        let mut c = Contact::from_validated(
+            "id-1".into(),
+            vec!["work".into()],
+            valid.clone(),
+            "2026-12-28T10:00:00+09:00".into(),
+        );
+        assert_eq!(c.id, "id-1");
+        assert_eq!(c.created_at, "2026-12-28T10:00:00+09:00");
+        assert_eq!(c.updated_at, "2026-12-28T10:00:00+09:00");
+        assert!(valid.matches_fields(&c, &["work".into()], &["work".into()]));
+
+        let raw = crate::validation::RawContactInput::from_contact(&c);
+        assert_eq!(raw.last_name, "山田");
+        assert_eq!(raw.memo, "初回");
+
+        let mut updated = valid;
+        updated.memo = "更新後".into();
+        assert!(!updated.matches_fields(&c, &["work".into()], &["work".into()]));
+        c.apply_validated(
+            vec!["club".into()],
+            updated,
+            "2026-12-28T11:00:00+09:00".into(),
+        );
+        assert_eq!(c.category_ids, vec!["club"]);
+        assert_eq!(c.memo, "更新後");
+        assert_eq!(c.created_at, "2026-12-28T10:00:00+09:00");
+        assert_eq!(c.updated_at, "2026-12-28T11:00:00+09:00");
     }
 }

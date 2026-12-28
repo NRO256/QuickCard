@@ -13,9 +13,8 @@ use quickcard::model::{Category, UNCATEGORIZED_ID};
 use super::super::ffi_ext::*;
 use super::super::helpers::{
     create_checkbox, create_combobox, create_label, create_push_button, create_static,
-    get_window_dpi, scale_dpi, send_set_font, with_wide,
+    get_window_dpi, scale_dpi, with_wide,
 };
-use super::super::theme::get_paint_theme;
 use super::modal::{
     ModalLoopConfig, create_modal_window, default_modal_def_proc, get_modal_data,
     handle_modal_theme_message, init_modal_data, register_modal_class, run_modal_loop,
@@ -106,22 +105,18 @@ unsafe extern "system" fn import_wnd_proc(
                 };
                 let st = &mut *st_ptr;
                 let dpi = get_window_dpi(hwnd);
-                let font = get_paint_theme().font;
                 let m = scale_dpi(16, dpi);
                 let w = scale_dpi(408, dpi);
 
-                let lbl_sum =
-                    create_static(hwnd, &st.summary_text, (m, m, w, scale_dpi(104, dpi)), 801);
-                send_set_font(lbl_sum, font);
+                let _ = create_static(hwnd, &st.summary_text, (m, m, w, scale_dpi(104, dpi)), 801);
 
                 let cat_y = m + scale_dpi(112, dpi);
-                let lbl_cat = create_label(
+                let _ = create_label(
                     hwnd,
                     "インポート先カテゴリー(&C):",
                     (m, cat_y, scale_dpi(176, dpi), scale_dpi(24, dpi)),
                     802,
                 );
-                send_set_font(lbl_cat, font);
 
                 let cb_x = m + scale_dpi(180, dpi);
                 let cb_w = w - scale_dpi(180, dpi);

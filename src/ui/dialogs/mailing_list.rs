@@ -18,10 +18,8 @@ use quickcard::model::{Contact, MailingListFormat, today_yyyymmdd_local};
 use super::super::ffi_ext::*;
 use super::super::helpers::{
     copy_text_to_clipboard, create_checkbox, create_push_button, create_radio_button,
-    create_static, get_window_dpi, save_file_dialog, scale_dpi, send_set_font, show_error,
-    with_wide,
+    create_static, get_window_dpi, save_file_dialog, scale_dpi, show_error, with_wide,
 };
-use super::super::theme::get_paint_theme;
 use super::modal::{
     ModalLoopConfig, create_modal_window, default_modal_def_proc, get_modal_data,
     handle_modal_theme_message, init_modal_data, register_modal_class, run_modal_loop,
@@ -167,7 +165,6 @@ fn execute_output(hwnd: HWND, st: &mut MailingListState<'_>, to_clipboard: bool)
 
 unsafe fn init_ml_controls(hwnd: HWND, st: &mut MailingListState<'_>) {
     let dpi = get_window_dpi(hwnd);
-    let font = get_paint_theme().font;
     let m = scale_dpi(16, dpi);
     let w = scale_dpi(400, dpi);
 
@@ -186,13 +183,12 @@ unsafe fn init_ml_controls(hwnd: HWND, st: &mut MailingListState<'_>) {
             st.hidden_checked
         ));
     }
-    let lbl_sum = create_static(
+    let _ = create_static(
         hwnd,
         &sum_lines.join("\r\n"),
         (m, m, w, scale_dpi(40, dpi)),
         810,
     );
-    send_set_font(lbl_sum, font);
 
     let y0 = m + scale_dpi(48, dpi);
     st.hwnd_comma = create_radio_button(

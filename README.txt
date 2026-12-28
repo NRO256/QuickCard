@@ -1,5 +1,5 @@
 ======================================================================
-  QuickCard (QuickCard.exe) v0.6.0 - ご利用案内
+  QuickCard (QuickCard.exe) v0.6.1 - ご利用案内
   作成者: NRO / Antigravity
   ライセンス: MIT License (同梱の LICENSE を参照)
   対象 OS: Windows 11 (x64)

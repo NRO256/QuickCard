@@ -10,6 +10,9 @@ use std::path::{Path, PathBuf};
 use std::ptr::null_mut;
 
 use windows_sys::Win32::Graphics::Gdi::DeleteObject;
+use windows_sys::Win32::UI::Controls::{
+    ICC_BAR_CLASSES, ICC_LISTVIEW_CLASSES, INITCOMMONCONTROLSEX, InitCommonControlsEx,
+};
 
 use quickcard::config::{CONFIG_FILE_NAME, load_config};
 use quickcard::crypto::EncryptionPassword;
@@ -88,6 +91,15 @@ fn main() {
     let Some(guard) = SingleInstanceGuard::acquire_or_activate(&data_dir) else {
         return;
     };
+
+    // 起動時パスワード解除ダイアログを含む全 UI 表示前に ComCtl32 を初期化する
+    let icc = INITCOMMONCONTROLSEX {
+        dwSize: core::mem::size_of::<INITCOMMONCONTROLSEX>() as u32,
+        dwICC: ICC_LISTVIEW_CLASSES | ICC_BAR_CLASSES,
+    };
+    unsafe {
+        InitCommonControlsEx(&raw const icc);
+    }
 
     let contacts_path = data_dir.join(CONTACTS_FILE_NAME);
     let config_path = data_dir.join(CONFIG_FILE_NAME);

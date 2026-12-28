@@ -192,9 +192,21 @@ pub fn save_contacts_with_password(
     }
 
     if purge_plaintext_backup && bak_path.exists() {
-        let _ = fs::remove_file(&bak_path);
+        remove_file_with_retry(&bak_path);
     }
     Ok(())
+}
+
+/// 一時ロック（共有違反・アクセス拒否）に備え 20ms×3 回リトライしてファイルを削除する。
+fn remove_file_with_retry(path: &Path) {
+    for attempt in 0..4 {
+        match fs::remove_file(path) {
+            Ok(()) => return,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
+            Err(_) if attempt < 3 => thread::sleep(Duration::from_millis(20)),
+            Err(_) => return,
+        }
+    }
 }
 
 pub(crate) fn write_and_sync(path: &Path, bytes: &[u8]) -> Result<(), std::io::Error> {

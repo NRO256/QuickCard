@@ -10,9 +10,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{WM_CLOSE, WM_COMMAND, WM_CREAT
 use super::super::ffi_ext::*;
 use super::super::helpers::{
     create_push_button, create_static, escape_menu_ampersand, get_window_dpi, scale_dpi,
-    send_set_font,
 };
-use super::super::theme::get_paint_theme;
 use super::modal::{
     ModalLoopConfig, create_modal_window, default_modal_def_proc, get_modal_data,
     handle_modal_theme_message, init_modal_data, register_modal_class, run_modal_loop,
@@ -55,12 +53,10 @@ unsafe extern "system" fn target_wnd_proc(
                 };
                 let st = &*st_ptr;
                 let dpi = get_window_dpi(hwnd);
-                let font = get_paint_theme().font;
                 let m = scale_dpi(16, dpi);
                 let w = scale_dpi(360, dpi);
 
-                let lbl = create_static(hwnd, &st.summary, (m, m, w, scale_dpi(38, dpi)), 701);
-                send_set_font(lbl, font);
+                let _ = create_static(hwnd, &st.summary, (m, m, w, scale_dpi(38, dpi)), 701);
 
                 let btn_h = scale_dpi(32, dpi);
                 let btn_checked = create_push_button(

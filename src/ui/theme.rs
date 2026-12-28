@@ -344,12 +344,14 @@ mod tests {
             (CLR_LIGHT_TEXT, CLR_LIGHT_ROW_ODD),
             (CLR_LIGHT_TEXT, CLR_LIGHT_HEADER_BG),
             (CLR_LIGHT_MUTED, CLR_LIGHT_INPUT_BG),
+            (CLR_LIGHT_MUTED, CLR_LIGHT_HEADER_BG),
             (CLR_DARK_TEXT, CLR_DARK_BG),
             (CLR_DARK_TEXT, CLR_DARK_INPUT_BG),
             (CLR_DARK_TEXT, CLR_DARK_ROW_EVEN),
             (CLR_DARK_TEXT, CLR_DARK_ROW_ODD),
             (CLR_DARK_TEXT, CLR_DARK_HEADER_BG),
             (CLR_DARK_MUTED, CLR_DARK_INPUT_BG),
+            (CLR_DARK_MUTED, CLR_DARK_HEADER_BG),
         ];
         for (idx, &(fg, bg)) in pairs.iter().enumerate() {
             let ratio = contrast_ratio(fg, bg);

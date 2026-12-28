@@ -62,7 +62,6 @@ struct FieldLayout {
     field_w: i32,
     ctrl_h: i32,
     row_h: i32,
-    font: windows_sys::Win32::Graphics::Gdi::HFONT,
 }
 
 struct TextFieldSpec<'a> {
@@ -75,13 +74,12 @@ struct TextFieldSpec<'a> {
 
 impl FieldLayout {
     fn add_text_field(&self, parent: HWND, y: &mut i32, spec: TextFieldSpec<'_>) -> HWND {
-        let lbl = create_label(
+        let _ = create_label(
             parent,
             spec.label_text,
             (self.margin, *y, self.label_w, self.ctrl_h),
             spec.label_id,
         );
-        send_set_font(lbl, self.font);
         let edit = create_single_line_edit(
             parent,
             (self.field_x, *y, self.field_w, self.ctrl_h),
@@ -120,8 +118,56 @@ struct ContactDialogState {
     done: Cell<bool>,
 }
 
-const LVS_NOCOLUMNHEADER: u32 = 0x4000;
-const LVM_GETITEMSTATE: u32 = 0x102C;
+/// カテゴリーチェック変更時の排他制御（「未分類」とユーザーカテゴリーの排他・最低 1 件維持）を算出する純粋関数。
+fn resolve_category_check_toggle(
+    categories: &[Category],
+    current_checked: &[bool],
+    toggled_idx: usize,
+    is_now_checked: bool,
+) -> Vec<bool> {
+    let mut next = current_checked.to_vec();
+    if toggled_idx >= categories.len() || toggled_idx >= next.len() {
+        return next;
+    }
+    next[toggled_idx] = is_now_checked;
+    let is_uncat = categories[toggled_idx].id == UNCATEGORIZED_ID;
+    let uncat_idx = categories.iter().position(|c| c.id == UNCATEGORIZED_ID);
+
+    if is_uncat {
+        if is_now_checked {
+            // 「未分類」をオンにしたら他のカテゴリーをすべてオフにする
+            for (i, flag) in next.iter_mut().enumerate() {
+                if i != toggled_idx {
+                    *flag = false;
+                }
+            }
+        } else {
+            // 他のカテゴリーが 1 つも選ばれていなければ「未分類」を維持する
+            let any_other = next
+                .iter()
+                .enumerate()
+                .any(|(i, &checked)| i != toggled_idx && checked);
+            if !any_other {
+                next[toggled_idx] = true;
+            }
+        }
+    } else if is_now_checked {
+        // ユーザーカテゴリーをオンにしたら「未分類」をオフにする
+        if let Some(u) = uncat_idx {
+            next[u] = false;
+        }
+    } else {
+        // すべてのユーザーカテゴリーがオフになったら「未分類」を自動オンにする
+        let any_user = categories
+            .iter()
+            .enumerate()
+            .any(|(i, c)| c.id != UNCATEGORIZED_ID && next.get(i).copied().unwrap_or(false));
+        if !any_user && let Some(u) = uncat_idx {
+            next[u] = true;
+        }
+    }
+    next
+}
 
 unsafe fn is_cat_row_checked(hwnd_list: HWND, idx: usize) -> bool {
     let state = unsafe {
@@ -132,13 +178,13 @@ unsafe fn is_cat_row_checked(hwnd_list: HWND, idx: usize) -> bool {
             LVIS_STATEIMAGEMASK as LPARAM,
         )
     } as u32;
-    (state >> 12) == 2
+    state_to_checked(state)
 }
 
 unsafe fn set_cat_row_checked(hwnd_list: HWND, idx: usize, checked: bool) {
     let mut item: LVITEMW = unsafe { core::mem::zeroed() };
     item.stateMask = LVIS_STATEIMAGEMASK;
-    item.state = if checked { 2 << 12 } else { 1 << 12 };
+    item.state = checked_to_state(checked);
     unsafe {
         SendMessageW(
             hwnd_list,
@@ -305,18 +351,16 @@ unsafe fn init_contact_controls(hwnd: HWND, st: &mut ContactDialogState) {
         field_w: scale_dpi(314, dpi),
         ctrl_h: scale_dpi(24, dpi),
         row_h: scale_dpi(28, dpi),
-        font,
     };
     let mut y = lay.margin;
 
     // 1. カテゴリー（チェックボックス付き SysListView32・複数選択対応）
-    let l_cat = create_label(
+    let _ = create_label(
         hwnd,
         "カテゴリー(&C):",
         (lay.margin, y, lay.label_w, lay.ctrl_h),
         201,
     );
-    send_set_font(l_cat, font);
     let cat_list_h = scale_dpi(74, dpi);
     st.hwnd_cat = with_wide("SysListView32", |cls| unsafe {
         CreateWindowExW(
@@ -372,6 +416,19 @@ unsafe fn init_contact_controls(hwnd: HWND, st: &mut ContactDialogState) {
         });
     }
     unsafe { apply_cat_checks(st, &st.initial.category_ids.clone()) };
+    if !st.categories.is_empty() {
+        unsafe {
+            let mut item: LVITEMW = core::mem::zeroed();
+            item.stateMask = LVIS_FOCUSED | LVIS_SELECTED;
+            item.state = LVIS_FOCUSED | LVIS_SELECTED;
+            SendMessageW(
+                st.hwnd_cat,
+                LVM_SETITEMSTATE,
+                0,
+                (&raw const item) as LPARAM,
+            );
+        }
+    }
     y += cat_list_h + scale_dpi(6, dpi);
 
     // 2〜8. 名前・フリガナ・連絡先・郵便番号
@@ -454,13 +511,12 @@ unsafe fn init_contact_controls(hwnd: HWND, st: &mut ContactDialogState) {
     );
 
     // 9. 都道府県（CBS_DROPDOWN・47候補＋手入力可）
-    let l_pref = create_label(
+    let _ = create_label(
         hwnd,
         "都道府県(&P):",
         (lay.margin, y, lay.label_w, lay.ctrl_h),
         209,
     );
-    send_set_font(l_pref, font);
     st.hwnd_pref = create_combobox(
         hwnd,
         (lay.field_x, y, lay.field_w, scale_dpi(240, dpi)),
@@ -637,40 +693,17 @@ unsafe fn handle_contact_notify(st: &mut ContactDialogState, l_param: LPARAM) {
         return;
     }
     let idx = idx as usize;
-    let is_now_checked = (nmlv.uNewState >> 12) == 2;
-    let is_uncat = st.categories[idx].id == UNCATEGORIZED_ID;
+    let is_now_checked = state_to_checked(nmlv.uNewState);
+    let current_checked: Vec<bool> = (0..st.categories.len())
+        .map(|i| unsafe { is_cat_row_checked(st.hwnd_cat, i) })
+        .collect();
+    let next_checked =
+        resolve_category_check_toggle(&st.categories, &current_checked, idx, is_now_checked);
 
     st.suppress_cat_notify = true;
-    if is_uncat {
-        if is_now_checked {
-            // 「未分類」をオンにしたら他のカテゴリーをすべてオフにする
-            for i in 0..st.categories.len() {
-                if i != idx {
-                    unsafe { set_cat_row_checked(st.hwnd_cat, i, false) };
-                }
-            }
-        } else {
-            // 他のカテゴリーが 1 つも選ばれていなければ「未分類」を維持する
-            let any_other = (0..st.categories.len())
-                .any(|i| i != idx && unsafe { is_cat_row_checked(st.hwnd_cat, i) });
-            if !any_other {
-                unsafe { set_cat_row_checked(st.hwnd_cat, idx, true) };
-            }
-        }
-    } else if is_now_checked {
-        // ユーザーカテゴリーをオンにしたら「未分類」をオフにする
-        if let Some(uncat_idx) = st.categories.iter().position(|c| c.id == UNCATEGORIZED_ID) {
-            unsafe { set_cat_row_checked(st.hwnd_cat, uncat_idx, false) };
-        }
-    } else {
-        // すべてのユーザーカテゴリーがオフになったら「未分類」を自動オンにする
-        let any_user = st.categories.iter().enumerate().any(|(i, c)| {
-            c.id != UNCATEGORIZED_ID && unsafe { is_cat_row_checked(st.hwnd_cat, i) }
-        });
-        if !any_user
-            && let Some(uncat_idx) = st.categories.iter().position(|c| c.id == UNCATEGORIZED_ID)
-        {
-            unsafe { set_cat_row_checked(st.hwnd_cat, uncat_idx, true) };
+    for (i, (&before, &after)) in current_checked.iter().zip(next_checked.iter()).enumerate() {
+        if before != after {
+            unsafe { set_cat_row_checked(st.hwnd_cat, i, after) };
         }
     }
     st.suppress_cat_notify = false;
@@ -740,21 +773,7 @@ pub(crate) fn show_contact_dialog(
     register_modal_class(CLASS_NAME, contact_wnd_proc);
     let is_edit = existing.is_some();
     let initial = match existing {
-        Some(c) => RawContactInput {
-            category_ids: c.category_ids.clone(),
-            last_name: c.last_name.clone(),
-            first_name: c.first_name.clone(),
-            last_name_kana: c.last_name_kana.clone(),
-            first_name_kana: c.first_name_kana.clone(),
-            email: c.email.clone(),
-            phone: c.phone.clone(),
-            postal_code: c.postal_code.clone(),
-            prefecture: c.prefecture.clone(),
-            city: c.city.clone(),
-            street: c.street.clone(),
-            building: c.building.clone(),
-            memo: c.memo.clone(),
-        },
+        Some(c) => RawContactInput::from_contact(c),
         None => RawContactInput {
             category_ids: vec![
                 if initial_category_id == "all" || initial_category_id.is_empty() {
@@ -819,4 +838,64 @@ pub(crate) fn show_contact_dialog(
         },
     );
     state.result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_categories() -> Vec<Category> {
+        vec![
+            Category {
+                id: UNCATEGORIZED_ID.into(),
+                name: "未分類".into(),
+                order: 0,
+            },
+            Category {
+                id: "work".into(),
+                name: "仕事".into(),
+                order: 1,
+            },
+            Category {
+                id: "club".into(),
+                name: "役員会".into(),
+                order: 2,
+            },
+        ]
+    }
+
+    #[test]
+    fn test_resolve_category_check_toggle_exclusivity() {
+        let cats = sample_categories();
+        // 未分類のみオン → 仕事をオンにすると未分類が自動オフになる
+        assert_eq!(
+            resolve_category_check_toggle(&cats, &[true, false, false], 1, true),
+            vec![false, true, false]
+        );
+        // 仕事がオン → 役員会もオンにすると複数所属になる
+        assert_eq!(
+            resolve_category_check_toggle(&cats, &[false, true, false], 2, true),
+            vec![false, true, true]
+        );
+        // 仕事・役員会がオン → 未分類をオンにすると他がすべてオフになる
+        assert_eq!(
+            resolve_category_check_toggle(&cats, &[false, true, true], 0, true),
+            vec![true, false, false]
+        );
+        // 未分類のみオン → 未分類をオフにしようとしても維持される
+        assert_eq!(
+            resolve_category_check_toggle(&cats, &[true, false, false], 0, false),
+            vec![true, false, false]
+        );
+        // 仕事のみオン → 仕事をオフにすると未分類が自動オンになる
+        assert_eq!(
+            resolve_category_check_toggle(&cats, &[false, true, false], 1, false),
+            vec![true, false, false]
+        );
+        // 範囲外インデックスは元の状態をそのまま返す
+        assert_eq!(
+            resolve_category_check_toggle(&cats, &[true, false, false], 99, true),
+            vec![true, false, false]
+        );
+    }
 }

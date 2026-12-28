@@ -18,6 +18,7 @@ pub(crate) const LVM_INSERTCOLUMNW: u32 = 0x1061;
 pub(crate) const LVM_GETCOLUMNWIDTH: u32 = 0x101D;
 pub(crate) const LVM_SETCOLUMNWIDTH: u32 = 0x101E;
 pub(crate) const LVM_SETITEMSTATE: u32 = 0x102B;
+pub(crate) const LVM_GETITEMSTATE: u32 = 0x102C;
 pub(crate) const LVM_GETNEXTITEM: u32 = 0x100C;
 pub(crate) const LVM_ENSUREVISIBLE: u32 = 0x1013;
 pub(crate) const LVM_GETITEMRECT: u32 = 0x100E;
@@ -26,6 +27,7 @@ pub(crate) const LVM_SETEMPTYTEXT: u32 = 0x10B0;
 pub(crate) const LVIR_BOUNDS: i32 = 0;
 pub(crate) const LVHT_ONITEMSTATEICON: u32 = 0x0008;
 
+pub(crate) const LVS_NOCOLUMNHEADER: u32 = 0x4000;
 pub(crate) const LVS_EX_FULLROWSELECT: u32 = 0x0000_0020;
 pub(crate) const LVS_EX_CHECKBOXES: u32 = 0x0000_0004;
 pub(crate) const LVS_EX_DOUBLEBUFFER: u32 = 0x0001_0000;
@@ -193,6 +195,21 @@ pub(crate) fn state_to_checked(state: u32) -> bool {
 
 pub(crate) fn checked_to_state(checked: bool) -> u32 {
     if checked { 2u32 << 12 } else { 1u32 << 12 }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_state_to_checked_masks_high_bits() {
+        assert!(state_to_checked(checked_to_state(true)));
+        assert!(!state_to_checked(checked_to_state(false)));
+        // 上位ビット（0xFFFF_0000）が立っていても LVIS_STATEIMAGEMASK で正しく判定できること
+        assert!(state_to_checked(0x0001_2000));
+        assert!(!state_to_checked(0x0001_1000));
+        assert!(!state_to_checked(0x0002_0000));
+    }
 }
 
 pub(crate) type SubclassProc = Option<

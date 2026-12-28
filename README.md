@@ -24,10 +24,10 @@ QuickCard は、Windows 標準ネイティブ画面部品（Win32 API）と Rust
 ## 動作環境
 - Windows 11（64bit）
 - 依存ランタイムなし（CRT 静的リンク単一実行ファイル）
-- 最新バージョン: v0.6.0
+- 最新バージョン: v0.6.1
 
 ## ダウンロードと導入
-1. [リリースページ](https://github.com/NRO256/QuickCard/releases/latest) から `QuickCard-v0.6.0-win-x64.zip` をダウンロードします。
+1. [リリースページ](https://github.com/NRO256/QuickCard/releases/latest) から `QuickCard-v0.6.1-win-x64.zip` をダウンロードします。
 2. 任意の書き込み可能なフォルダへ展開し、`QuickCard\QuickCard.exe` を実行します。
 3. アンインストール時は、展開したフォルダごと削除するだけで完了します（レジストリは一切使用しません）。
 

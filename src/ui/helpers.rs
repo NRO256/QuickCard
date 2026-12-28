@@ -17,9 +17,10 @@ use windows_sys::Win32::UI::Controls::Dialogs::{
 use windows_sys::Win32::UI::HiDpi::{GetDpiForSystem, GetDpiForWindow};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     BS_AUTOCHECKBOX, BS_AUTORADIOBUTTON, BS_DEFPUSHBUTTON, CBS_AUTOHSCROLL, CBS_DROPDOWN,
-    CBS_DROPDOWNLIST, CreateWindowExW, ES_AUTOHSCROLL, GetWindowTextLengthW, GetWindowTextW,
-    MB_ICONERROR, MB_ICONINFORMATION, MB_ICONWARNING, MB_OK, MessageBoxW, SendMessageW,
-    SetWindowTextW, WS_CHILD, WS_CLIPSIBLINGS, WS_GROUP, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
+    CBS_DROPDOWNLIST, CreateWindowExW, ES_AUTOHSCROLL, GWL_STYLE, GetWindowLongPtrW,
+    GetWindowTextLengthW, GetWindowTextW, MB_ICONERROR, MB_ICONINFORMATION, MB_ICONWARNING, MB_OK,
+    MessageBoxW, SendMessageW, SetWindowLongPtrW, SetWindowTextW, WS_CHILD, WS_CLIPSIBLINGS,
+    WS_GROUP, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
 };
 
 use super::ffi_ext::{
@@ -56,10 +57,20 @@ pub(crate) fn get_system_dpi() -> u32 {
 
 pub(crate) fn get_window_dpi(hwnd: HWND) -> u32 {
     if hwnd.is_null() {
-        return 96;
+        return get_system_dpi();
     }
     let dpi = unsafe { GetDpiForWindow(hwnd) };
-    if dpi == 0 { 96 } else { dpi }
+    if dpi == 0 { get_system_dpi() } else { dpi }
+}
+
+pub(crate) fn add_window_style(hwnd: HWND, style_bits: u32) {
+    if hwnd.is_null() {
+        return;
+    }
+    unsafe {
+        let cur = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32;
+        SetWindowLongPtrW(hwnd, GWL_STYLE, (cur | style_bits) as isize);
+    }
 }
 
 pub(crate) fn set_window_text(hwnd: HWND, text: &str) -> BOOL {
@@ -142,7 +153,7 @@ fn create_static_with_style(
     extra_style: u32,
 ) -> HWND {
     let (x, y, w, h) = rect;
-    with_wide("STATIC", |cls| {
+    let hwnd = with_wide("STATIC", |cls| {
         with_wide(text, |t| unsafe {
             CreateWindowExW(
                 0,
@@ -159,7 +170,9 @@ fn create_static_with_style(
                 null(),
             )
         })
-    })
+    });
+    send_set_font(hwnd, get_paint_theme().font);
+    hwnd
 }
 
 /// アクセスキー（`&`）を有効にする入力ラベルを作成する（`SS_NOPREFIX` なし・垂直中央揃え）。

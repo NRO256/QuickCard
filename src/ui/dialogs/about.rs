@@ -8,11 +8,8 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::SetFocus;
 use windows_sys::Win32::UI::WindowsAndMessaging::{WM_CLOSE, WM_COMMAND, WM_CREATE};
 
 use super::super::ffi_ext::*;
-use super::super::helpers::{
-    create_push_button, create_static, get_window_dpi, scale_dpi, send_set_font,
-};
+use super::super::helpers::{create_push_button, create_static, get_window_dpi, scale_dpi};
 use super::super::state::{APP_AUTHOR, APP_LICENSE, APP_NAME, APP_VERSION};
-use super::super::theme::get_paint_theme;
 use super::modal::{
     ModalLoopConfig, create_modal_window, default_modal_def_proc, get_modal_data,
     handle_modal_theme_message, init_modal_data, register_modal_class, run_modal_loop,
@@ -42,7 +39,6 @@ unsafe extern "system" fn about_wnd_proc(
                     return -1;
                 }
                 let dpi = get_window_dpi(hwnd);
-                let font = get_paint_theme().font;
                 let lines = [
                     format!("ソフトウェア名: {APP_NAME}"),
                     format!("作成者: {APP_AUTHOR}"),
@@ -53,9 +49,7 @@ unsafe extern "system" fn about_wnd_proc(
                 let w = scale_dpi(300, dpi);
                 for (i, line) in lines.iter().enumerate() {
                     let y = margin + scale_dpi((i as i32) * 26, dpi);
-                    let lbl =
-                        create_static(hwnd, line, (margin, y, w, scale_dpi(22, dpi)), 100 + i);
-                    send_set_font(lbl, font);
+                    let _ = create_static(hwnd, line, (margin, y, w, scale_dpi(22, dpi)), 100 + i);
                 }
                 let btn_w = scale_dpi(96, dpi);
                 let btn_h = scale_dpi(30, dpi);

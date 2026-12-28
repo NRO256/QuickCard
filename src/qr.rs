@@ -31,8 +31,12 @@ pub enum QrError {
 }
 
 /// 仕様 §6.3 に準拠した容量超過時の出し分け案内文言。
-pub fn qr_overflow_guidance(include_address: bool, ecc: QrEccLevel) -> &'static str {
-    if include_address {
+pub fn qr_overflow_guidance(
+    include_address: bool,
+    has_any_address: bool,
+    ecc: QrEccLevel,
+) -> &'static str {
+    if include_address && has_any_address {
         "データ量が上限を超えています。「住所を含めない」を有効にしてお試しください。"
     } else if ecc == QrEccLevel::M {
         "データ量が上限を超えています。誤り訂正レベルを L に変更してお試しください。"
@@ -121,7 +125,9 @@ pub fn format_qr_info_text(
         }
         Err(QrError::DataTooLong { payload_bytes }) => {
             lines.push(format!("データ量: {payload_bytes} バイト（上限超過）"));
-            lines.push(qr_overflow_guidance(include_address, ecc).to_string());
+            lines.push(
+                qr_overflow_guidance(include_address, contact.has_any_address(), ecc).to_string(),
+            );
         }
     }
     lines.join("\r\n")
@@ -162,9 +168,12 @@ mod tests {
 
     #[test]
     fn test_overflow_guidance_variants() {
-        assert!(qr_overflow_guidance(true, QrEccLevel::M).contains("住所を含めない"));
-        assert!(qr_overflow_guidance(false, QrEccLevel::M).contains("L に変更"));
-        assert!(qr_overflow_guidance(false, QrEccLevel::L).contains("短くして"));
+        assert!(qr_overflow_guidance(true, true, QrEccLevel::M).contains("住所を含めない"));
+        // 住所未入力の連絡先では include_address == true でも「住所を含めない」を案内しない
+        assert!(qr_overflow_guidance(true, false, QrEccLevel::M).contains("L に変更"));
+        assert!(qr_overflow_guidance(true, false, QrEccLevel::L).contains("短くして"));
+        assert!(qr_overflow_guidance(false, true, QrEccLevel::M).contains("L に変更"));
+        assert!(qr_overflow_guidance(false, true, QrEccLevel::L).contains("短くして"));
     }
 
     #[test]

@@ -12,8 +12,8 @@ use windows_sys::Win32::UI::Controls::{
     DRAWITEMSTRUCT, LVHITTESTINFO, NMHDR, NMITEMACTIVATE, NMLISTVIEW,
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    GetFocus, GetKeyState, SetFocus, VK_CONTROL, VK_DELETE, VK_DOWN, VK_ESCAPE, VK_F2, VK_MENU,
-    VK_RETURN, VK_SHIFT,
+    GetFocus, GetKeyState, IsWindowEnabled, SetFocus, VK_CONTROL, VK_DELETE, VK_DOWN, VK_ESCAPE,
+    VK_F2, VK_MENU, VK_RETURN, VK_SHIFT,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     KillTimer, MSG, SendMessageW, WM_CHAR, WM_KEYDOWN, WM_NCDESTROY,
@@ -216,8 +216,10 @@ pub(super) unsafe fn handle_wm_notify(hwnd: HWND, l_param: LPARAM) -> Option<LRE
             if (lv.uChanged & LVIF_STATE) != 0 && old_chk != new_chk && lv.iItem >= 0 {
                 let checked = state_to_checked(new_chk);
                 let _ = with_state_mut(|s| {
-                    if let Some(&idx) = s.visible_indices.get(lv.iItem as usize) {
-                        let id = s.book.contacts[idx].id.clone();
+                    if let Some(&idx) = s.visible_indices.get(lv.iItem as usize)
+                        && let Some(contact) = s.book.contacts.get(idx)
+                    {
+                        let id = contact.id.clone();
                         if checked {
                             s.checked_ids.insert(id);
                         } else {
@@ -270,6 +272,9 @@ pub(super) unsafe fn handle_wm_notify(hwnd: HWND, l_param: LPARAM) -> Option<LRE
 
 pub(super) fn handle_global_shortcuts(hwnd_main: HWND, msg: &MSG) -> bool {
     if msg.message != WM_KEYDOWN {
+        return false;
+    }
+    if unsafe { IsWindowEnabled(hwnd_main) == 0 } || with_state(|s| s.modal_open).unwrap_or(false) {
         return false;
     }
     let ctrl = unsafe { (GetKeyState(VK_CONTROL as i32) as u16 & 0x8000) != 0 };

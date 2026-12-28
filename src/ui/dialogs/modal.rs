@@ -180,12 +180,20 @@ pub(crate) fn handle_modal_theme_message(
             let target = l_param as HWND;
             let hdc = w_param as _;
             let is_ro_edit = readonly_edit_hwnds.contains(&target);
+            let is_disabled_edit = msg == WM_CTLCOLORSTATIC
+                && unsafe { IsWindowEnabled(target) == 0 }
+                && is_class_edit(target);
             unsafe {
-                SetTextColor(hdc, theme.text_color);
-                if is_ro_edit {
+                if is_disabled_edit {
+                    SetTextColor(hdc, theme.muted_color);
+                    SetBkColor(hdc, theme.header_bg_color);
+                    Some(theme.header_bg_brush as LRESULT)
+                } else if is_ro_edit {
+                    SetTextColor(hdc, theme.text_color);
                     SetBkColor(hdc, theme.input_bg_color);
                     Some(theme.input_bg_brush as LRESULT)
                 } else {
+                    SetTextColor(hdc, theme.text_color);
                     SetBkColor(hdc, theme.bg_color);
                     Some(theme.bg_brush as LRESULT)
                 }

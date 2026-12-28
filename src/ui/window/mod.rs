@@ -14,20 +14,18 @@ use windows_sys::Win32::Graphics::Gdi::{
     ClientToScreen, DeleteObject, FillRect, SetBkColor, SetTextColor,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows_sys::Win32::UI::Controls::{
-    ICC_BAR_CLASSES, ICC_LISTVIEW_CLASSES, INITCOMMONCONTROLSEX, InitCommonControlsEx, LVCOLUMNW,
-};
+use windows_sys::Win32::UI::Controls::LVCOLUMNW;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{SetFocus, VK_ESCAPE, VK_RETURN};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, DrawMenuBar, GetClientRect,
     GetCursorPos, GetLastActivePopup, GetMessageW, GetWindowRect, IDC_ARROW, IsDialogMessageW,
     IsIconic, KillTimer, LoadCursorW, MINMAXINFO, MSG, PostQuitMessage, RegisterClassExW,
-    SendMessageW, SetForegroundWindow, SetMenu, SetTimer, ShowWindow, TranslateMessage, WM_CLOSE,
-    WM_COMMAND, WM_CONTEXTMENU, WM_CREATE, WM_CTLCOLORBTN, WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX,
-    WM_CTLCOLORSTATIC, WM_DESTROY, WM_DPICHANGED, WM_DRAWITEM, WM_ERASEBKGND, WM_GETMINMAXINFO,
-    WM_KEYDOWN, WM_NOTIFY, WM_SETICON, WM_SETTINGCHANGE, WM_SIZE, WM_SYSCOLORCHANGE, WM_TIMER,
-    WNDCLASSEXW, WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_OVERLAPPEDWINDOW, WS_TABSTOP,
-    WS_VISIBLE,
+    SPI_SETHIGHCONTRAST, SendMessageW, SetForegroundWindow, SetMenu, SetTimer, ShowWindow,
+    TranslateMessage, WM_CLOSE, WM_COMMAND, WM_CONTEXTMENU, WM_CREATE, WM_CTLCOLORBTN,
+    WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC, WM_DESTROY, WM_DPICHANGED, WM_DRAWITEM,
+    WM_ERASEBKGND, WM_GETMINMAXINFO, WM_KEYDOWN, WM_NOTIFY, WM_SETICON, WM_SETTINGCHANGE, WM_SIZE,
+    WM_SYSCOLORCHANGE, WM_TIMER, WNDCLASSEXW, WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS,
+    WS_OVERLAPPEDWINDOW, WS_TABSTOP, WS_VISIBLE,
 };
 
 use quickcard::config::{
@@ -77,6 +75,37 @@ const COLUMN_HEADERS: [&str; COLUMN_COUNT] = [
     "カテゴリー",
 ];
 
+const SETTING_CHANGE_AREA_MAX_LEN: usize = 256;
+
+fn read_setting_change_area(l_param: LPARAM) -> Option<String> {
+    if l_param == 0 {
+        return None;
+    }
+    let ptr = l_param as *const u16;
+    let mut len = 0usize;
+    unsafe {
+        while len < SETTING_CHANGE_AREA_MAX_LEN && *ptr.add(len) != 0 {
+            len += 1;
+        }
+        let slice = core::slice::from_raw_parts(ptr, len);
+        Some(String::from_utf16_lossy(slice))
+    }
+}
+
+pub(crate) fn should_refresh_theme_on_setting_change(w_param: WPARAM, area: Option<&str>) -> bool {
+    if w_param == SPI_SETHIGHCONTRAST as WPARAM {
+        return true;
+    }
+    match area {
+        None => true,
+        Some(s) => {
+            s.eq_ignore_ascii_case("ImmersiveColorSet")
+                || s.eq_ignore_ascii_case("WindowsThemeElement")
+                || s.eq_ignore_ascii_case("HighContrast")
+        }
+    }
+}
+
 unsafe fn handle_wm_create(hwnd: HWND) -> LRESULT {
     unsafe {
         let dpi = get_window_dpi(hwnd);
@@ -93,13 +122,11 @@ unsafe fn handle_wm_create(hwnd: HWND) -> LRESULT {
         let h_inst = GetModuleHandleW(null());
 
         let h_srch_lbl = create_label(hwnd, "検索(&S):", (0, 0, 10, 10), IDC_SEARCH_LABEL);
-        send_set_font(h_srch_lbl, font);
         let h_srch_edit = create_single_line_edit(hwnd, (0, 0, 10, 10), IDC_SEARCH_EDIT, "");
         set_edit_cue_banner(h_srch_edit, "名前・フリガナ・メール・住所で検索");
         install_search_edit_subclass(h_srch_edit);
 
         let h_cat_lbl = create_label(hwnd, "表示カテゴリー(&G):", (0, 0, 10, 10), IDC_CAT_LABEL);
-        send_set_font(h_cat_lbl, font);
         let h_cat_cb = create_combobox(hwnd, (0, 0, 10, 10), IDC_CAT_COMBO, false);
 
         let h_select_all =
@@ -365,7 +392,14 @@ unsafe extern "system" fn main_wnd_proc(
                 .unwrap_or_else(|| DefWindowProcW(hwnd, msg, w_param, l_param)),
             WM_CONTEXTMENU => handle_wm_contextmenu(hwnd, w_param, l_param)
                 .unwrap_or_else(|| DefWindowProcW(hwnd, msg, w_param, l_param)),
-            WM_SETTINGCHANGE | WM_SYSCOLORCHANGE => {
+            WM_SETTINGCHANGE => {
+                let area = read_setting_change_area(l_param);
+                if should_refresh_theme_on_setting_change(w_param, area.as_deref()) {
+                    apply_all_themes(hwnd);
+                }
+                0
+            }
+            WM_SYSCOLORCHANGE => {
                 apply_all_themes(hwnd);
                 0
             }
@@ -405,12 +439,7 @@ pub(crate) fn run_main_window(class_name: &str, init_state: AppState) -> i32 {
     let initial_enc = init_state.encryption_password.is_some();
     STATE.with(|s| *s.borrow_mut() = Some(init_state));
 
-    let icc = INITCOMMONCONTROLSEX {
-        dwSize: core::mem::size_of::<INITCOMMONCONTROLSEX>() as u32,
-        dwICC: ICC_LISTVIEW_CLASSES | ICC_BAR_CLASSES,
-    };
     unsafe {
-        InitCommonControlsEx(&raw const icc);
         let h_inst = GetModuleHandleW(null());
         let (x, y, w, h) = compute_initial_window_rect(&initial_win);
         let title = format_main_title(initial_ro, initial_enc);
@@ -496,5 +525,40 @@ pub(crate) fn run_main_window(class_name: &str, init_state: AppState) -> i32 {
             }
         }
         msg.wParam as i32
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_should_refresh_theme_on_setting_change() {
+        assert!(should_refresh_theme_on_setting_change(
+            SPI_SETHIGHCONTRAST as WPARAM,
+            Some("Environment")
+        ));
+        assert!(should_refresh_theme_on_setting_change(0, None));
+        assert!(should_refresh_theme_on_setting_change(
+            0,
+            Some("ImmersiveColorSet")
+        ));
+        assert!(should_refresh_theme_on_setting_change(
+            0,
+            Some("immersivecolorset")
+        ));
+        assert!(should_refresh_theme_on_setting_change(
+            0,
+            Some("WindowsThemeElement")
+        ));
+        assert!(should_refresh_theme_on_setting_change(
+            0,
+            Some("HighContrast")
+        ));
+        assert!(!should_refresh_theme_on_setting_change(
+            0,
+            Some("Environment")
+        ));
+        assert!(!should_refresh_theme_on_setting_change(0, Some("intl")));
     }
 }

@@ -46,6 +46,51 @@ pub struct ValidatedContactInput {
     pub memo: String,
 }
 
+impl RawContactInput {
+    /// 既存の `Contact` から編集フォーム用の初期入力スナップショットを作成する。
+    pub fn from_contact(c: &crate::model::Contact) -> Self {
+        Self {
+            category_ids: c.category_ids.clone(),
+            last_name: c.last_name.clone(),
+            first_name: c.first_name.clone(),
+            last_name_kana: c.last_name_kana.clone(),
+            first_name_kana: c.first_name_kana.clone(),
+            email: c.email.clone(),
+            phone: c.phone.clone(),
+            postal_code: c.postal_code.clone(),
+            prefecture: c.prefecture.clone(),
+            city: c.city.clone(),
+            street: c.street.clone(),
+            building: c.building.clone(),
+            memo: c.memo.clone(),
+        }
+    }
+}
+
+impl ValidatedContactInput {
+    /// 正規化済みの新旧カテゴリー配列および 12 テキスト項目が既存 `Contact` と完全一致するか判定する。
+    pub fn matches_fields(
+        &self,
+        existing: &crate::model::Contact,
+        normalized_existing_cats: &[String],
+        normalized_new_cats: &[String],
+    ) -> bool {
+        normalized_existing_cats == normalized_new_cats
+            && existing.last_name == self.last_name
+            && existing.first_name == self.first_name
+            && existing.last_name_kana == self.last_name_kana
+            && existing.first_name_kana == self.first_name_kana
+            && existing.email == self.email
+            && existing.phone == self.phone
+            && existing.postal_code == self.postal_code
+            && existing.prefecture == self.prefecture
+            && existing.city == self.city
+            && existing.street == self.street
+            && existing.building == self.building
+            && existing.memo == self.memo
+    }
+}
+
 /// 前後の空白（ASCII 空白・全角空白）を除去し、制御文字（NUL・改行・タブ等）を除去する。
 pub fn trim_and_sanitize(input: &str) -> String {
     let trimmed = input.trim_matches(|c: char| c.is_whitespace() || c == '\u{3000}');

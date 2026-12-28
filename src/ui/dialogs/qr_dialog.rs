@@ -84,7 +84,10 @@ fn regenerate_qr(hwnd: HWND, st: &mut QrDialogState<'_>, notify: bool) {
                 "二次元コードを更新しました。バージョン {}、{} バイト。",
                 mat.version, mat.payload_bytes
             ),
-            Err(_) => qr_overflow_guidance(st.include_address, st.ecc).to_string(),
+            Err(_) => {
+                qr_overflow_guidance(st.include_address, st.contact.has_any_address(), st.ecc)
+                    .to_string()
+            }
         };
         uia::announce(hwnd, &msg);
     }
@@ -219,7 +222,11 @@ fn draw_qr_canvas(hdc: windows_sys::Win32::Graphics::Gdi::HDC, st: &QrDialogStat
                 }
             }
             Err(_) => {
-                draw_canvas_message(hdc, area, qr_overflow_guidance(st.include_address, st.ecc));
+                draw_canvas_message(
+                    hdc,
+                    area,
+                    qr_overflow_guidance(st.include_address, st.contact.has_any_address(), st.ecc),
+                );
             }
         }
 
@@ -309,7 +316,6 @@ unsafe extern "system" fn qr_wnd_proc(
                     (0, 0, 10, 10),
                     IDC_ECC_LABEL as usize,
                 );
-                send_set_font(st.hwnd_ecc_label, font);
                 st.hwnd_ecc_combo =
                     create_combobox(hwnd, (0, 0, 10, 10), IDC_ECC_COMBO as usize, false);
                 for label in ["M（15%・標準）", "L（7%・容量優先）"] {
@@ -331,7 +337,6 @@ unsafe extern "system" fn qr_wnd_proc(
                     (0, 0, 10, 10),
                     IDC_INFO_LABEL as usize,
                 );
-                send_set_font(st.hwnd_info_label, font);
                 st.hwnd_info_edit = with_wide("EDIT", |cls| {
                     CreateWindowExW(
                         WS_EX_CLIENTEDGE,
