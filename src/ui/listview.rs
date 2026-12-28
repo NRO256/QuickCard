@@ -66,7 +66,7 @@ pub(crate) fn apply_listview_theme(hwnd_list: HWND) {
     let hwnd_header = unsafe { SendMessageW(hwnd_list, LVM_GETHEADER, 0, 0) } as HWND;
     if theme.high_contrast {
         apply_control_theme(hwnd_list, None);
-        apply_control_theme(hwnd_header, Some(""));
+        apply_control_theme(hwnd_header, None);
     } else if theme.dark {
         apply_control_theme(hwnd_list, Some("DarkMode_Explorer"));
         apply_control_theme(hwnd_header, Some("DarkMode_ItemsView"));
@@ -190,36 +190,85 @@ fn draw_empty_overlay(hwnd_list: HWND, hdc: windows_sys::Win32::Graphics::Gdi::H
             null_mut()
         };
         SetBkMode(hdc, TRANSPARENT as i32);
-        SetTextColor(hdc, theme.muted_color);
         let pad_x = 24;
-        let mut text_rc = RECT {
+        let base_rc = RECT {
             left: (rc.left + pad_x).min(rc.right),
             top: rc.top,
             right: (rc.right - pad_x).max(rc.left),
             bottom: rc.bottom,
         };
-        with_wide(message, |ptr| {
-            let mut calc_rc = text_rc;
-            let text_h = DrawTextW(
-                hdc,
-                ptr,
-                -1,
-                &raw mut calc_rc,
-                DT_CENTER | DT_WORDBREAK | DT_NOPREFIX | DT_CALCRECT,
-            );
-            let avail_h = (text_rc.bottom - text_rc.top).max(0);
-            if text_h > 0 && text_h < avail_h {
-                text_rc.top += (avail_h - text_h) / 2;
-                text_rc.bottom = text_rc.top + text_h;
-            }
+        let (title, guide) = match message.split_once('\n') {
+            Some((t, g)) => (t, Some(g)),
+            None => (message, None),
+        };
+        let gap = 8;
+        let title_h = with_wide(title, |ptr| {
+            let mut calc = base_rc;
             DrawTextW(
                 hdc,
                 ptr,
                 -1,
-                &raw mut text_rc,
+                &raw mut calc,
+                DT_CENTER | DT_WORDBREAK | DT_NOPREFIX | DT_CALCRECT,
+            )
+            .max(0)
+        });
+        let guide_h = guide.map_or(0, |g| {
+            with_wide(g, |ptr| {
+                let mut calc = base_rc;
+                DrawTextW(
+                    hdc,
+                    ptr,
+                    -1,
+                    &raw mut calc,
+                    DT_CENTER | DT_WORDBREAK | DT_NOPREFIX | DT_CALCRECT,
+                )
+                .max(0)
+            })
+        });
+        let total_h = title_h + if guide.is_some() { gap + guide_h } else { 0 };
+        let avail_h = (base_rc.bottom - base_rc.top).max(0);
+        let start_y = if total_h > 0 && total_h < avail_h {
+            base_rc.top + (avail_h - total_h) / 2
+        } else {
+            base_rc.top
+        };
+
+        SetTextColor(hdc, theme.text_color);
+        let mut title_rc = RECT {
+            left: base_rc.left,
+            top: start_y,
+            right: base_rc.right,
+            bottom: (start_y + title_h).min(base_rc.bottom),
+        };
+        with_wide(title, |ptr| {
+            DrawTextW(
+                hdc,
+                ptr,
+                -1,
+                &raw mut title_rc,
                 DT_CENTER | DT_WORDBREAK | DT_NOPREFIX,
             );
         });
+        if let Some(g) = guide {
+            SetTextColor(hdc, theme.muted_color);
+            let guide_top = (start_y + title_h + gap).min(base_rc.bottom);
+            let mut guide_rc = RECT {
+                left: base_rc.left,
+                top: guide_top,
+                right: base_rc.right,
+                bottom: (guide_top + guide_h).min(base_rc.bottom),
+            };
+            with_wide(g, |ptr| {
+                DrawTextW(
+                    hdc,
+                    ptr,
+                    -1,
+                    &raw mut guide_rc,
+                    DT_CENTER | DT_WORDBREAK | DT_NOPREFIX,
+                );
+            });
+        }
         if !old_font.is_null() {
             SelectObject(hdc, old_font);
         }
@@ -245,13 +294,47 @@ unsafe extern "system" fn listview_subclass_proc(
                 let theme = get_paint_theme();
                 if theme.dark && !theme.high_contrast {
                     let cd = &*(l_param as *const NMCUSTOMDRAW);
-                    if cd.dwDrawStage == CDDS_PREPAINT {
-                        return CDRF_NOTIFYITEMDRAW;
-                    }
-                    if cd.dwDrawStage == CDDS_ITEMPREPAINT {
-                        SetTextColor(cd.hdc, theme.text_color);
-                        SetBkColor(cd.hdc, theme.header_bg_color);
-                        return CDRF_DODEFAULT;
+                    match cd.dwDrawStage {
+                        CDDS_PREPAINT => {
+                            return CDRF_NOTIFYITEMDRAW | CDRF_NOTIFYPOSTPAINT;
+                        }
+                        CDDS_ITEMPREPAINT => {
+                            SetTextColor(cd.hdc, theme.text_color);
+                            SetBkColor(cd.hdc, theme.header_bg_color);
+                            return CDRF_NOTIFYPOSTPAINT;
+                        }
+                        CDDS_ITEMPOSTPAINT => {
+                            if !theme.border_brush.is_null() {
+                                let rc = cd.rc;
+                                if rc.right > rc.left {
+                                    let right_line = RECT {
+                                        left: rc.right - 1,
+                                        top: rc.top + 3,
+                                        right: rc.right,
+                                        bottom: (rc.bottom - 3).max(rc.top + 3),
+                                    };
+                                    FillRect(cd.hdc, &raw const right_line, theme.border_brush);
+                                }
+                            }
+                            return CDRF_DODEFAULT;
+                        }
+                        CDDS_POSTPAINT => {
+                            if !theme.border_brush.is_null() {
+                                let mut hrc: RECT = core::mem::zeroed();
+                                GetClientRect(nm.hwndFrom, &raw mut hrc);
+                                if hrc.bottom > hrc.top {
+                                    let bottom_line = RECT {
+                                        left: hrc.left,
+                                        top: hrc.bottom - 1,
+                                        right: hrc.right,
+                                        bottom: hrc.bottom,
+                                    };
+                                    FillRect(cd.hdc, &raw const bottom_line, theme.border_brush);
+                                }
+                            }
+                            return CDRF_DODEFAULT;
+                        }
+                        _ => {}
                     }
                 }
             }

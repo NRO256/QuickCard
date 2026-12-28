@@ -11,7 +11,8 @@ use std::ptr::{null, null_mut};
 
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
-    ClientToScreen, DeleteObject, FillRect, SetBkColor, SetTextColor,
+    BeginPaint, ClientToScreen, DeleteObject, EndPaint, FillRect, PAINTSTRUCT, SetBkColor,
+    SetTextColor,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Controls::LVCOLUMNW;
@@ -22,9 +23,9 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     IsIconic, KillTimer, LoadCursorW, MINMAXINFO, MSG, PostQuitMessage, RegisterClassExW,
     SPI_SETHIGHCONTRAST, SendMessageW, SetForegroundWindow, SetMenu, SetTimer, ShowWindow,
     TranslateMessage, WM_CLOSE, WM_COMMAND, WM_CONTEXTMENU, WM_CREATE, WM_CTLCOLORBTN,
-    WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC, WM_DESTROY, WM_DPICHANGED, WM_DRAWITEM,
-    WM_ERASEBKGND, WM_GETMINMAXINFO, WM_KEYDOWN, WM_NOTIFY, WM_SETICON, WM_SETTINGCHANGE, WM_SIZE,
-    WM_SYSCOLORCHANGE, WM_TIMER, WNDCLASSEXW, WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS,
+    WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC, WM_DESTROY, WM_DPICHANGED,
+    WM_ERASEBKGND, WM_GETMINMAXINFO, WM_KEYDOWN, WM_NOTIFY, WM_PAINT, WM_SETICON, WM_SETTINGCHANGE,
+    WM_SIZE, WM_SYSCOLORCHANGE, WM_TIMER, WNDCLASSEXW, WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS,
     WS_OVERLAPPEDWINDOW, WS_TABSTOP, WS_VISIBLE,
 };
 
@@ -35,12 +36,13 @@ use quickcard::filter::ALL_CATEGORIES_ID;
 
 use self::actions::{action_toggle_select_all, persist_config_if_writable};
 use self::input::{
-    handle_global_shortcuts, handle_wm_drawitem, handle_wm_notify, install_search_edit_subclass,
-    is_search_change_suppressed,
+    handle_global_shortcuts, handle_wm_notify, install_search_edit_subclass,
+    install_status_subclass, is_search_change_suppressed,
 };
 use self::layout::{
     ICON_BIG_TYPE, ICON_SMALL_TYPE, apply_all_themes, compute_initial_window_rect,
     handle_wm_dpi_changed, init_last_dpi, relayout_main_window, save_window_config_on_close,
+    toolbar_divider_y,
 };
 use self::menu::{build_menu_bar, dispatch_command, show_context_menu};
 use self::view::{
@@ -50,8 +52,9 @@ use self::view::{
 use super::dialogs::modal::is_focused_combobox_dropped;
 use super::ffi_ext::*;
 use super::helpers::{
-    create_combobox, create_label, create_single_line_edit, create_tristate_checkbox,
-    get_window_dpi, get_window_text, scale_dpi, send_set_font, set_edit_cue_banner, with_wide,
+    create_combobox, create_right_label, create_single_line_edit, create_tristate_checkbox,
+    draw_horizontal_divider, get_window_dpi, get_window_text, scale_dpi, send_set_font,
+    set_edit_cue_banner, with_wide,
 };
 use super::listview::install_listview_subclass;
 use super::state::*;
@@ -121,12 +124,13 @@ unsafe fn handle_wm_create(hwnd: HWND) -> LRESULT {
         }
         let h_inst = GetModuleHandleW(null());
 
-        let h_srch_lbl = create_label(hwnd, "検索(&S):", (0, 0, 10, 10), IDC_SEARCH_LABEL);
+        let h_srch_lbl = create_right_label(hwnd, "検索(&S):", (0, 0, 10, 10), IDC_SEARCH_LABEL);
         let h_srch_edit = create_single_line_edit(hwnd, (0, 0, 10, 10), IDC_SEARCH_EDIT, "");
         set_edit_cue_banner(h_srch_edit, "名前・フリガナ・メール・住所で検索");
         install_search_edit_subclass(h_srch_edit);
 
-        let h_cat_lbl = create_label(hwnd, "表示カテゴリー(&G):", (0, 0, 10, 10), IDC_CAT_LABEL);
+        let h_cat_lbl =
+            create_right_label(hwnd, "表示カテゴリー(&G):", (0, 0, 10, 10), IDC_CAT_LABEL);
         let h_cat_cb = create_combobox(hwnd, (0, 0, 10, 10), IDC_CAT_COMBO, false);
 
         let h_select_all =
@@ -158,7 +162,8 @@ unsafe fn handle_wm_create(hwnd: HWND) -> LRESULT {
             h_list,
             LVM_SETEXTENDEDLISTVIEWSTYLE,
             0,
-            (LVS_EX_CHECKBOXES | LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER) as LPARAM,
+            (LVS_EX_CHECKBOXES | LVS_EX_FULLROWSELECT | LVS_EX_LABELTIP | LVS_EX_DOUBLEBUFFER)
+                as LPARAM,
         );
         send_set_font(h_list, font);
 
@@ -195,6 +200,7 @@ unsafe fn handle_wm_create(hwnd: HWND) -> LRESULT {
             )
         });
         send_set_font(h_status, font);
+        install_status_subclass(h_status);
 
         let hmenu = build_menu_bar();
         UI.with(|u| {
@@ -375,8 +381,16 @@ unsafe extern "system" fn main_wnd_proc(
                 SetBkColor(w_param as _, theme.input_bg_color);
                 theme.input_bg_brush as LRESULT
             }
-            WM_DRAWITEM => handle_wm_drawitem(l_param)
-                .unwrap_or_else(|| DefWindowProcW(hwnd, msg, w_param, l_param)),
+            WM_PAINT => {
+                let mut ps: PAINTSTRUCT = core::mem::zeroed();
+                let hdc = BeginPaint(hwnd, &raw mut ps);
+                let mut rc: RECT = core::mem::zeroed();
+                GetClientRect(hwnd, &raw mut rc);
+                let div_y = toolbar_divider_y(hwnd);
+                draw_horizontal_divider(hdc, rc.left, div_y, rc.right);
+                EndPaint(hwnd, &raw mut ps);
+                0
+            }
             WM_COMMAND => handle_wm_command(hwnd, w_param),
             WM_TIMER => {
                 if w_param == IDT_SEARCH_DEBOUNCE {

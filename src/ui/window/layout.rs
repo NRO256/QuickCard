@@ -24,8 +24,8 @@ use crate::ui::helpers::{get_system_dpi, get_window_dpi, scale_dpi, send_set_fon
 use crate::ui::listview::apply_listview_theme;
 use crate::ui::state::{with_state, with_ui, with_ui_mut};
 use crate::ui::theme::{
-    apply_control_theme, apply_dwm_dark_mode, apply_standard_control_theme, create_ui_font,
-    destroy_icons, extract_app_icons, rebuild_paint_theme,
+    apply_combobox_theme, apply_control_theme, apply_dwm_dark_mode, apply_standard_control_theme,
+    create_ui_font, destroy_icons, extract_app_icons, rebuild_paint_theme,
 };
 
 pub(super) const ICON_SMALL_TYPE: usize = 0;
@@ -40,14 +40,20 @@ pub(super) fn init_last_dpi(dpi: u32) {
 }
 
 const TOOLBAR_PAD_DIP: i32 = 10;
-const TOOLBAR_LABEL_GAP_DIP: i32 = 4;
+const TOOLBAR_BAR_H_DIP: i32 = 26;
+const TOOLBAR_LABEL_GAP_DIP: i32 = 6;
 const TOOLBAR_GROUP_GAP_DIP: i32 = 12;
-const SEARCH_LABEL_W_DIP: i32 = 58;
+const SEARCH_LABEL_W_DIP: i32 = 54;
 const SEARCH_EDIT_MIN_W_DIP: i32 = 120;
 const SEARCH_EDIT_MAX_W_DIP: i32 = 280;
-const CAT_LABEL_W_DIP: i32 = 126;
+const CAT_LABEL_W_DIP: i32 = 118;
 const CAT_COMBO_W_DIP: i32 = 148;
 const SELECT_ALL_W_DIP: i32 = 116;
+
+pub(super) fn toolbar_divider_y(hwnd: HWND) -> i32 {
+    let dpi = get_window_dpi(hwnd);
+    scale_dpi(TOOLBAR_PAD_DIP, dpi) * 2 + scale_dpi(TOOLBAR_BAR_H_DIP, dpi) - 1
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct ToolbarLayoutDip {
@@ -118,7 +124,7 @@ pub(super) fn relayout_main_window(hwnd: HWND) {
     let dpi = get_window_dpi(hwnd);
 
     let pad = scale_dpi(TOOLBAR_PAD_DIP, dpi);
-    let bar_h = scale_dpi(26, dpi);
+    let bar_h = scale_dpi(TOOLBAR_BAR_H_DIP, dpi);
     let ctrl_h = scale_dpi(24, dpi);
     let status_h = scale_dpi(24, dpi);
     let top_y = pad;
@@ -171,6 +177,14 @@ pub(super) fn relayout_main_window(hwnd: HWND) {
         let list_h = (ch - list_y - status_h).max(40);
         MoveWindow(h_list, 0, list_y, cw, list_h, 1);
 
+        let tb_rc = RECT {
+            left: 0,
+            top: 0,
+            right: cw,
+            bottom: list_y,
+        };
+        InvalidateRect(hwnd, &raw const tb_rc, 1);
+
         MoveWindow(h_status, 0, ch - status_h, cw, status_h, 1);
         let w1 = (cw * 17 / 100).clamp(scale_dpi(110, dpi), scale_dpi(190, dpi));
         let w2 = (cw * 30 / 100).clamp(scale_dpi(170, dpi), scale_dpi(360, dpi));
@@ -197,7 +211,7 @@ pub(super) fn apply_all_themes(hwnd: HWND) {
             u.hwnd_status,
         )
     }) {
-        apply_standard_control_theme(h_cat_cb, false);
+        apply_combobox_theme(h_cat_cb);
         apply_standard_control_theme(h_srch_edit, false);
         apply_standard_control_theme(h_select_all, true);
         apply_listview_theme(h_list);
@@ -219,6 +233,7 @@ pub(super) fn apply_all_themes(hwnd: HWND) {
         }
         unsafe {
             InvalidateRect(hwnd, null(), 1);
+            InvalidateRect(h_cat_cb, null(), 1);
             InvalidateRect(h_select_all, null(), 1);
             InvalidateRect(h_list, null(), 1);
             InvalidateRect(h_status, null(), 1);

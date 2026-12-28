@@ -28,6 +28,7 @@ pub(crate) const CLR_LIGHT_MUTED: u32 = rgb(88, 96, 108);
 pub(crate) const CLR_LIGHT_ROW_EVEN: u32 = rgb(255, 255, 255);
 pub(crate) const CLR_LIGHT_ROW_ODD: u32 = rgb(246, 249, 252);
 pub(crate) const CLR_LIGHT_HEADER_BG: u32 = rgb(238, 241, 245);
+pub(crate) const CLR_LIGHT_BORDER: u32 = rgb(214, 220, 228);
 
 /// ダークモード配色（WCAG 2.2 AA 4.5:1 以上）。
 pub(crate) const CLR_DARK_BG: u32 = rgb(32, 32, 32);
@@ -37,6 +38,7 @@ pub(crate) const CLR_DARK_MUTED: u32 = rgb(172, 180, 192);
 pub(crate) const CLR_DARK_ROW_EVEN: u32 = rgb(26, 28, 32);
 pub(crate) const CLR_DARK_ROW_ODD: u32 = rgb(35, 38, 44);
 pub(crate) const CLR_DARK_HEADER_BG: u32 = rgb(44, 47, 54);
+pub(crate) const CLR_DARK_BORDER: u32 = rgb(58, 63, 72);
 
 #[derive(Clone, Copy)]
 pub(crate) struct PaintThemeSnapshot {
@@ -52,6 +54,7 @@ pub(crate) struct PaintThemeSnapshot {
     pub(crate) bg_brush: HBRUSH,
     pub(crate) input_bg_brush: HBRUSH,
     pub(crate) header_bg_brush: HBRUSH,
+    pub(crate) border_brush: HBRUSH,
     pub(crate) font: HFONT,
 }
 
@@ -70,6 +73,7 @@ impl PaintThemeSnapshot {
             bg_brush: null_mut(),
             input_bg_brush: null_mut(),
             header_bg_brush: null_mut(),
+            border_brush: null_mut(),
             font: null_mut(),
         }
     }
@@ -100,40 +104,55 @@ pub(crate) fn clear_paint_theme_and_destroy() {
         if !old.header_bg_brush.is_null() {
             DeleteObject(old.header_bg_brush.cast());
         }
+        if !old.border_brush.is_null() {
+            DeleteObject(old.border_brush.cast());
+        }
     }
 }
 
 pub(crate) fn rebuild_paint_theme(font: HFONT, _dpi: u32) -> PaintThemeSnapshot {
     let high_contrast = is_high_contrast();
     let dark = !high_contrast && is_system_dark_mode();
-    let (bg_color, input_bg_color, text_color, muted_color, header_bg_color, row_even, row_odd) =
-        if high_contrast {
-            let win_bg = unsafe { GetSysColor(COLOR_WINDOW) };
-            let win_fg = unsafe { GetSysColor(COLOR_WINDOWTEXT) };
-            let btn_bg = unsafe { GetSysColor(COLOR_BTNFACE) };
-            let btn_fg = unsafe { GetSysColor(COLOR_BTNTEXT) };
-            (btn_bg, win_bg, win_fg, btn_fg, btn_bg, win_bg, win_bg)
-        } else if dark {
-            (
-                CLR_DARK_BG,
-                CLR_DARK_INPUT_BG,
-                CLR_DARK_TEXT,
-                CLR_DARK_MUTED,
-                CLR_DARK_HEADER_BG,
-                CLR_DARK_ROW_EVEN,
-                CLR_DARK_ROW_ODD,
-            )
-        } else {
-            (
-                CLR_LIGHT_BG,
-                CLR_LIGHT_INPUT_BG,
-                CLR_LIGHT_TEXT,
-                CLR_LIGHT_MUTED,
-                CLR_LIGHT_HEADER_BG,
-                CLR_LIGHT_ROW_EVEN,
-                CLR_LIGHT_ROW_ODD,
-            )
-        };
+    let (
+        bg_color,
+        input_bg_color,
+        text_color,
+        muted_color,
+        header_bg_color,
+        border_color,
+        row_even,
+        row_odd,
+    ) = if high_contrast {
+        let win_bg = unsafe { GetSysColor(COLOR_WINDOW) };
+        let win_fg = unsafe { GetSysColor(COLOR_WINDOWTEXT) };
+        let btn_bg = unsafe { GetSysColor(COLOR_BTNFACE) };
+        let btn_fg = unsafe { GetSysColor(COLOR_BTNTEXT) };
+        (
+            btn_bg, win_bg, win_fg, btn_fg, btn_bg, btn_fg, win_bg, win_bg,
+        )
+    } else if dark {
+        (
+            CLR_DARK_BG,
+            CLR_DARK_INPUT_BG,
+            CLR_DARK_TEXT,
+            CLR_DARK_MUTED,
+            CLR_DARK_HEADER_BG,
+            CLR_DARK_BORDER,
+            CLR_DARK_ROW_EVEN,
+            CLR_DARK_ROW_ODD,
+        )
+    } else {
+        (
+            CLR_LIGHT_BG,
+            CLR_LIGHT_INPUT_BG,
+            CLR_LIGHT_TEXT,
+            CLR_LIGHT_MUTED,
+            CLR_LIGHT_HEADER_BG,
+            CLR_LIGHT_BORDER,
+            CLR_LIGHT_ROW_EVEN,
+            CLR_LIGHT_ROW_ODD,
+        )
+    };
 
     let old = get_paint_theme();
     let snap = PaintThemeSnapshot {
@@ -149,6 +168,7 @@ pub(crate) fn rebuild_paint_theme(font: HFONT, _dpi: u32) -> PaintThemeSnapshot 
         bg_brush: unsafe { CreateSolidBrush(bg_color) },
         input_bg_brush: unsafe { CreateSolidBrush(input_bg_color) },
         header_bg_brush: unsafe { CreateSolidBrush(header_bg_color) },
+        border_brush: unsafe { CreateSolidBrush(border_color) },
         font,
     };
     set_paint_theme(snap);
@@ -161,6 +181,9 @@ pub(crate) fn rebuild_paint_theme(font: HFONT, _dpi: u32) -> PaintThemeSnapshot 
         }
         if !old.header_bg_brush.is_null() {
             DeleteObject(old.header_bg_brush.cast());
+        }
+        if !old.border_brush.is_null() {
+            DeleteObject(old.border_brush.cast());
         }
     }
     snap
@@ -238,7 +261,7 @@ pub(crate) fn apply_control_theme(hwnd: HWND, theme_name: Option<&str>) {
     }
 }
 
-/// テーマに応じた一般的な子コントロール（ボタン・コンボ・エディット等）のテーマ設定。
+/// テーマに応じた一般的な子コントロール（ボタン・エディット等）のテーマ設定。
 pub(crate) fn apply_standard_control_theme(hwnd: HWND, is_checkbox_or_radio: bool) {
     let theme = get_paint_theme();
     if theme.high_contrast {
@@ -251,6 +274,34 @@ pub(crate) fn apply_standard_control_theme(hwnd: HWND, is_checkbox_or_radio: boo
         }
     } else {
         apply_control_theme(hwnd, Some("Explorer"));
+    }
+}
+
+/// コンボボックス本体とドロップダウン一覧（`hwndList`）へダーク/ライト/ハイコントラストテーマを適用する。
+pub(crate) fn apply_combobox_theme(hwnd: HWND) {
+    if hwnd.is_null() {
+        return;
+    }
+    let theme = get_paint_theme();
+    let mut cbi: ComboBoxInfo = unsafe { core::mem::zeroed() };
+    cbi.cb_size = core::mem::size_of::<ComboBoxInfo>() as u32;
+    let has_cbi = unsafe { GetComboBoxInfo(hwnd, &raw mut cbi) } != 0;
+
+    if theme.high_contrast {
+        apply_control_theme(hwnd, None);
+        if has_cbi && !cbi.hwnd_list.is_null() {
+            apply_control_theme(cbi.hwnd_list, None);
+        }
+    } else if theme.dark {
+        apply_control_theme(hwnd, Some("DarkMode_CFD"));
+        if has_cbi && !cbi.hwnd_list.is_null() {
+            apply_control_theme(cbi.hwnd_list, Some("DarkMode_Explorer"));
+        }
+    } else {
+        apply_control_theme(hwnd, Some("Explorer"));
+        if has_cbi && !cbi.hwnd_list.is_null() {
+            apply_control_theme(cbi.hwnd_list, Some("Explorer"));
+        }
     }
 }
 

@@ -19,7 +19,6 @@ use crate::ui::ffi_ext::*;
 use crate::ui::helpers::{set_window_text, with_wide};
 use crate::ui::listview::{RepopulatingGuard, set_listview_empty_text, update_header_sort_arrows};
 use crate::ui::state::*;
-use crate::ui::theme::get_paint_theme;
 use crate::ui::uia;
 
 pub(super) fn empty_list_message(
@@ -28,15 +27,15 @@ pub(super) fn empty_list_message(
     missing_filter: MissingFieldFilter,
 ) -> &'static str {
     if total_contacts == 0 {
-        "連絡先が登録されていません。Ctrl+N または「ファイル → 新規登録」から追加できます。"
+        "連絡先が登録されていません\nCtrl+N または「ファイル → 新規登録」から追加できます。"
     } else if missing_filter != MissingFieldFilter::None && has_search {
-        "検索条件と欠損値フィルタに一致する連絡先がありません。"
+        "条件に一致する連絡先がありません\n検索条件と欠損値フィルタを見直すか、Esc で解除できます。"
     } else if missing_filter != MissingFieldFilter::None {
-        "選択中の欠損値フィルタに一致する連絡先がありません。"
+        "欠損値フィルタに一致する連絡先がありません\nEsc または「欠損値 → すべて」で解除できます。"
     } else if has_search {
-        "検索条件に一致する連絡先がありません。Esc で検索をクリアできます。"
+        "検索条件に一致する連絡先がありません\nEsc で検索をクリアできます。"
     } else {
-        "このカテゴリーには連絡先がありません。"
+        "このカテゴリーには連絡先がありません\nCtrl+N で追加するか、表示カテゴリーを切り替えてください。"
     }
 }
 
@@ -403,21 +402,14 @@ pub(super) fn update_statusbar_texts(hwnd_status: HWND, parts: &[String; 4]) {
     if hwnd_status.is_null() {
         return;
     }
-    let theme = get_paint_theme();
-    let owner_draw = theme.dark && !theme.high_contrast;
+    // ダークモードでも通常テキストを Win32 側へ保持し、スクリーンリーダー読み上げと再入安全性を両立する
     for (i, text) in parts.iter().enumerate() {
-        if owner_draw {
-            // SBT_OWNERDRAW では lParam が文字列コピーされず itemData として保持されるため、
-            // 一時スタックポインタを渡さず 0 を指定し、描画時に status_parts を参照する。
-            let flags = (i as u32) | SBT_OWNERDRAW;
-            unsafe {
-                SendMessageW(hwnd_status, SB_SETTEXTW, flags as WPARAM, 0);
-            }
-        } else {
-            with_wide(text, |p| unsafe {
-                SendMessageW(hwnd_status, SB_SETTEXTW, i as WPARAM, p as LPARAM);
-            });
-        }
+        with_wide(text, |p| unsafe {
+            SendMessageW(hwnd_status, SB_SETTEXTW, i as WPARAM, p as LPARAM);
+        });
+    }
+    unsafe {
+        InvalidateRect(hwnd_status, null(), 0);
     }
 }
 

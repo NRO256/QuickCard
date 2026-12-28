@@ -27,9 +27,9 @@ use super::ffi_ext::{
     BM_SETCHECK, BS_3STATE_U32, BST_CHECKED, CF_UNICODETEXT, EM_SETCUEBANNER, EM_SETLIMITTEXT,
     EM_SETPASSWORDCHAR, ES_PASSWORD_U32, GMEM_MOVEABLE, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR,
     OFN_OVERWRITEPROMPT, OFN_PATHMUSTEXIST, PASSWORD_MASK_CHAR, SS_CENTERIMAGE, SS_LEFT,
-    SS_NOPREFIX, WS_EX_CLIENTEDGE,
+    SS_NOPREFIX, SS_RIGHT, WS_EX_CLIENTEDGE,
 };
-use super::theme::{apply_standard_control_theme, get_paint_theme};
+use super::theme::{apply_combobox_theme, apply_standard_control_theme, get_paint_theme};
 
 pub(crate) fn to_wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(core::iter::once(0)).collect()
@@ -175,7 +175,7 @@ fn create_static_with_style(
     hwnd
 }
 
-/// アクセスキー（`&`）を有効にする入力ラベルを作成する（`SS_NOPREFIX` なし・垂直中央揃え）。
+/// アクセスキー（`&`）を有効にする入力ラベルを作成する（左揃え・垂直中央揃え）。
 pub(crate) fn create_label(
     parent: HWND,
     text: &str,
@@ -183,6 +183,38 @@ pub(crate) fn create_label(
     id: usize,
 ) -> HWND {
     create_static_with_style(parent, text, rect, id, SS_CENTERIMAGE)
+}
+
+/// アクセスキー（`&`）を有効にする右揃え入力ラベルを作成する（垂直中央揃え）。
+pub(crate) fn create_right_label(
+    parent: HWND,
+    text: &str,
+    rect: (i32, i32, i32, i32),
+    id: usize,
+) -> HWND {
+    create_static_with_style(parent, text, rect, id, SS_RIGHT | SS_CENTERIMAGE)
+}
+
+/// テーマの境界線色で 1px の水平区切り線を描画する。
+pub(crate) fn draw_horizontal_divider(
+    hdc: windows_sys::Win32::Graphics::Gdi::HDC,
+    left: i32,
+    y: i32,
+    right: i32,
+) {
+    let theme = get_paint_theme();
+    if theme.border_brush.is_null() || right <= left {
+        return;
+    }
+    let rc = windows_sys::Win32::Foundation::RECT {
+        left,
+        top: y,
+        right,
+        bottom: y + 1,
+    };
+    unsafe {
+        windows_sys::Win32::Graphics::Gdi::FillRect(hdc, &raw const rc, theme.border_brush);
+    }
 }
 
 /// 動的表示用 `STATIC` を作成する（`SS_NOPREFIX` ありで `&` をそのまま表示）。
@@ -410,7 +442,7 @@ pub(crate) fn create_push_button(
         })
     });
     send_set_font(hwnd, get_paint_theme().font);
-    apply_standard_control_theme(hwnd, false);
+    apply_combobox_theme(hwnd);
     hwnd
 }
 
@@ -442,7 +474,7 @@ pub(crate) fn create_single_line_edit(
         set_window_text(hwnd, initial);
     }
     send_set_font(hwnd, get_paint_theme().font);
-    apply_standard_control_theme(hwnd, false);
+    apply_combobox_theme(hwnd);
     hwnd
 }
 
@@ -507,7 +539,7 @@ pub(crate) fn create_combobox(
         )
     });
     send_set_font(hwnd, get_paint_theme().font);
-    apply_standard_control_theme(hwnd, false);
+    apply_combobox_theme(hwnd);
     hwnd
 }
 

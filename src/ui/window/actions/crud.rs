@@ -7,10 +7,13 @@ use quickcard::filter::{ALL_CATEGORIES_ID, checked_contacts_sorted, count_hidden
 use quickcard::model::{
     BulkCategoryMode, Contact, compute_bulk_next_categories, new_uuid_v4, now_iso8601_local,
 };
+use quickcard::validation::RawContactInput;
 
 use super::{notify_read_only_blocked, persist_config_if_writable, try_commit_book_change};
 use crate::ui::dialogs::category::{show_bulk_move_dialog, show_category_manager_dialog};
-use crate::ui::dialogs::contact::show_contact_dialog;
+use crate::ui::dialogs::contact::{
+    ContactInitialFocus, show_contact_dialog, show_contact_dialog_with_draft,
+};
 use crate::ui::ffi_ext::*;
 use crate::ui::helpers::{confirm_yes_no_default_no, show_info};
 use crate::ui::listview::RepopulatingGuard;
@@ -59,6 +62,77 @@ pub(in crate::ui::window) fn action_new_contact(hwnd: HWND) {
                 )
             } else {
                 format!("「{name_for_msg}」を登録しました。")
+            };
+            let _ = with_state_mut(|s| s.status_message = msg.clone());
+            refresh_list_and_status(Some(&new_id), false);
+            uia::announce(hwnd, &msg);
+        }
+    }
+    restore_list_focus();
+}
+
+pub(in crate::ui::window) fn build_duplicate_draft(source: &Contact) -> RawContactInput {
+    RawContactInput {
+        category_ids: source.category_ids.clone(),
+        last_name: source.last_name.clone(),
+        first_name: String::new(),
+        last_name_kana: source.last_name_kana.clone(),
+        first_name_kana: String::new(),
+        email: String::new(),
+        phone: source.phone.clone(),
+        postal_code: source.postal_code.clone(),
+        prefecture: source.prefecture.clone(),
+        city: source.city.clone(),
+        street: source.street.clone(),
+        building: source.building.clone(),
+        memo: String::new(),
+    }
+}
+
+pub(in crate::ui::window) fn action_duplicate_contact(hwnd: HWND) {
+    let Some(_mg) = ModalGuard::try_enter() else {
+        return;
+    };
+    let prep = with_state(|s| {
+        (
+            s.read_only,
+            s.book.categories.clone(),
+            s.current_category_id.clone(),
+        )
+    });
+    let Some((read_only, cats, cur_cat)) = prep else {
+        return;
+    };
+    if read_only {
+        notify_read_only_blocked();
+        return;
+    }
+    let Some(source) = focused_contact_clone() else {
+        refresh_status_only(Some("複製する連絡先を選択してください。"), true);
+        return;
+    };
+    let draft = build_duplicate_draft(&source);
+    let result =
+        show_contact_dialog_with_draft(hwnd, &cats, draft, false, ContactInitialFocus::FirstName);
+    if let Some(valid) = result {
+        let now = now_iso8601_local();
+        let new_id = new_uuid_v4();
+        let normalized_cats =
+            with_state(|s| s.book.normalize_contact_categories(&valid.category_ids))
+                .unwrap_or_else(|| valid.category_ids.clone());
+        let contact = Contact::from_validated(new_id.clone(), normalized_cats.clone(), valid, now);
+        let name_for_msg = contact.display_name();
+        if try_commit_book_change(hwnd, "連絡先の複製登録", |book| {
+            book.contacts.push(contact);
+        }) {
+            let hidden_by_cat =
+                cur_cat != ALL_CATEGORIES_ID && !normalized_cats.iter().any(|id| id == &cur_cat);
+            let msg = if hidden_by_cat {
+                format!(
+                    "「{name_for_msg}」を複製して登録しました（現在表示中のカテゴリー外のため一覧には表示されません）。"
+                )
+            } else {
+                format!("「{name_for_msg}」を複製して登録しました。")
             };
             let _ = with_state_mut(|s| s.status_message = msg.clone());
             refresh_list_and_status(Some(&new_id), false);
@@ -503,5 +577,40 @@ mod tests {
         assert!(should_uncheck_on_select_all_click(0, 0, 2));
         // 表示 0 件・チェック 0 件 → false（通常は無効化されている）
         assert!(!should_uncheck_on_select_all_click(0, 0, 0));
+    }
+
+    #[test]
+    fn test_build_duplicate_draft_preserves_shared_fields() {
+        let src = Contact {
+            id: "c1".into(),
+            category_ids: vec!["work".into()],
+            last_name: "山田".into(),
+            first_name: "太郎".into(),
+            last_name_kana: "ヤマダ".into(),
+            first_name_kana: "タロウ".into(),
+            email: "taro@example.com".into(),
+            phone: "083-222-3333".into(),
+            postal_code: "750-0001".into(),
+            prefecture: "山口県".into(),
+            city: "下関市".into(),
+            street: "幸町1-2-3".into(),
+            building: "ビル4F".into(),
+            memo: "既存メモ".into(),
+            ..Default::default()
+        };
+        let draft = build_duplicate_draft(&src);
+        assert_eq!(draft.category_ids, vec!["work"]);
+        assert_eq!(draft.last_name, "山田");
+        assert_eq!(draft.last_name_kana, "ヤマダ");
+        assert_eq!(draft.phone, "083-222-3333");
+        assert_eq!(draft.postal_code, "750-0001");
+        assert_eq!(draft.prefecture, "山口県");
+        assert_eq!(draft.city, "下関市");
+        assert_eq!(draft.street, "幸町1-2-3");
+        assert_eq!(draft.building, "ビル4F");
+        assert!(draft.first_name.is_empty());
+        assert!(draft.first_name_kana.is_empty());
+        assert!(draft.email.is_empty());
+        assert!(draft.memo.is_empty());
     }
 }

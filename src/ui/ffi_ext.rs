@@ -30,6 +30,7 @@ pub(crate) const LVHT_ONITEMSTATEICON: u32 = 0x0008;
 pub(crate) const LVS_NOCOLUMNHEADER: u32 = 0x4000;
 pub(crate) const LVS_EX_FULLROWSELECT: u32 = 0x0000_0020;
 pub(crate) const LVS_EX_CHECKBOXES: u32 = 0x0000_0004;
+pub(crate) const LVS_EX_LABELTIP: u32 = 0x0000_4000;
 pub(crate) const LVS_EX_DOUBLEBUFFER: u32 = 0x0001_0000;
 
 pub(crate) const LVIS_FOCUSED: u32 = 0x0001;
@@ -55,9 +56,12 @@ pub(crate) const HDF_SORTUP: i32 = 0x0400;
 pub(crate) const HDF_SORTDOWN: i32 = 0x0200;
 
 pub(crate) const SB_SETPARTS: u32 = 0x0404;
+pub(crate) const SB_GETPARTS: u32 = 0x0406;
+pub(crate) const SB_GETRECT: u32 = 0x040A;
 pub(crate) const SB_SETTEXTW: u32 = 0x040B;
+pub(crate) const SB_GETTEXTLENGTHW: u32 = 0x040C;
+pub(crate) const SB_GETTEXTW: u32 = 0x040D;
 pub(crate) const SB_SETBKCOLOR: u32 = 0x2001;
-pub(crate) const SBT_OWNERDRAW: u32 = 0x1000;
 
 pub(crate) const NM_CUSTOMDRAW: u32 = 0u32.wrapping_sub(12);
 pub(crate) const NM_DBLCLK: u32 = 0u32.wrapping_sub(3);
@@ -69,13 +73,16 @@ pub(crate) const CDDS_PREPAINT: u32 = 0x0000_0001;
 pub(crate) const CDDS_POSTPAINT: u32 = 0x0000_0002;
 pub(crate) const CDDS_ITEM: u32 = 0x0001_0000;
 pub(crate) const CDDS_ITEMPREPAINT: u32 = CDDS_ITEM | CDDS_PREPAINT;
+pub(crate) const CDDS_ITEMPOSTPAINT: u32 = CDDS_ITEM | CDDS_POSTPAINT;
 pub(crate) const CDIS_SELECTED: u32 = 0x0001;
 pub(crate) const CDRF_DODEFAULT: isize = 0x0000_0000;
 pub(crate) const CDRF_NOTIFYPOSTPAINT: isize = 0x0000_0010;
 pub(crate) const CDRF_NOTIFYITEMDRAW: isize = 0x0000_0020;
 
-pub(crate) const EM_SETLIMITTEXT: u32 = 0x00C5;
+pub(crate) const EM_GETSEL: u32 = 0x00B0;
 pub(crate) const EM_SETSEL: u32 = 0x00B1;
+pub(crate) const EM_REPLACESEL: u32 = 0x00C2;
+pub(crate) const EM_SETLIMITTEXT: u32 = 0x00C5;
 pub(crate) const EM_SETPASSWORDCHAR: u32 = 0x00CC;
 pub(crate) const EM_SETCUEBANNER: u32 = 0x1501;
 pub(crate) const ES_PASSWORD_U32: u32 = 0x0020;
@@ -113,6 +120,7 @@ pub(crate) const OFN_FILEMUSTEXIST: u32 = 0x0000_1000;
 
 pub(crate) const SS_NOPREFIX: u32 = 0x0000_0080;
 pub(crate) const SS_LEFT: u32 = 0x0000_0000;
+pub(crate) const SS_RIGHT: u32 = 0x0000_0002;
 pub(crate) const SS_CENTERIMAGE: u32 = 0x0000_0200;
 
 pub(crate) const WPF_RESTORETOMAXIMIZED: u32 = 0x0002;
@@ -133,6 +141,8 @@ pub(crate) const CLR_NONE: u32 = 0xFFFF_FFFF;
 
 pub(crate) const WM_SETREDRAW: u32 = 0x000B;
 pub(crate) const WM_GETDLGCODE: u32 = 0x0087;
+pub(crate) const WM_IME_STARTCOMPOSITION: u32 = 0x010D;
+pub(crate) const WM_IME_ENDCOMPOSITION: u32 = 0x010E;
 pub(crate) const DLGC_WANTMESSAGE: isize = 0x0004;
 
 pub(crate) const WS_EX_DLGMODALFRAME: u32 = 0x0000_0001;
@@ -222,6 +232,22 @@ pub(crate) type SubclassProc = Option<
         ref_data: usize,
     ) -> isize,
 >;
+
+#[repr(C)]
+pub(crate) struct ComboBoxInfo {
+    pub(crate) cb_size: u32,
+    pub(crate) rc_item: windows_sys::Win32::Foundation::RECT,
+    pub(crate) rc_button: windows_sys::Win32::Foundation::RECT,
+    pub(crate) state_button: u32,
+    pub(crate) hwnd_combo: HWND,
+    pub(crate) hwnd_item: HWND,
+    pub(crate) hwnd_list: HWND,
+}
+
+#[link(name = "user32")]
+unsafe extern "system" {
+    pub(crate) fn GetComboBoxInfo(hwnd_combo: HWND, pcbi: *mut ComboBoxInfo) -> BOOL;
+}
 
 #[link(name = "uxtheme")]
 unsafe extern "system" {

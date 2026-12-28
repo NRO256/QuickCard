@@ -21,15 +21,16 @@ use crate::ui::uia;
 
 pub(in crate::ui::window) use crud::{
     action_bulk_delete, action_bulk_move_category, action_check_all_visible, action_delete_contact,
-    action_edit_contact, action_manage_categories, action_new_contact, action_toggle_select_all,
-    action_uncheck_all,
+    action_duplicate_contact, action_edit_contact, action_manage_categories, action_new_contact,
+    action_toggle_select_all, action_uncheck_all,
 };
 pub(in crate::ui::window) use transfer::{
     action_export_csv, action_export_mailing_list, action_export_vcard, action_import_vcard,
 };
 pub(in crate::ui::window) use view_actions::{
-    action_about, action_open_map, action_open_url, action_send_mail, action_set_missing_filter,
-    action_set_sort, action_show_qr,
+    action_about, action_copy_address, action_copy_contact_summary, action_copy_email,
+    action_copy_phone, action_open_map, action_open_url, action_reset_column_widths,
+    action_send_mail, action_set_missing_filter, action_set_sort, action_show_qr,
 };
 
 pub(super) fn notify_read_only_blocked() {

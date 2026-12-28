@@ -59,12 +59,28 @@ pub(super) fn build_menu_bar() -> HMENU {
         append_str(edit_menu, IDM_EDIT_REDO, "やり直し(&Y)\tCtrl+Y");
         AppendMenuW(edit_menu, MF_SEPARATOR, 0, null());
         append_str(edit_menu, IDM_EDIT_EDIT, "編集(&E)...\tEnter / F2");
+        append_str(
+            edit_menu,
+            IDM_EDIT_DUPLICATE,
+            "複製して新規登録(&K)...\tCtrl+D",
+        );
         append_str(edit_menu, IDM_EDIT_DELETE, "削除(&D)\tDelete");
         append_str(
             edit_menu,
             IDM_EDIT_BULK_DELETE,
             "チェック済み項目を一括削除(&R)...",
         );
+        AppendMenuW(edit_menu, MF_SEPARATOR, 0, null());
+        let copy_menu = CreatePopupMenu();
+        append_str(
+            copy_menu,
+            IDM_EDIT_COPY_SUMMARY,
+            "連絡先情報をコピー(&S)\tCtrl+C",
+        );
+        append_str(copy_menu, IDM_EDIT_COPY_EMAIL, "メールアドレスをコピー(&E)");
+        append_str(copy_menu, IDM_EDIT_COPY_PHONE, "電話番号をコピー(&T)");
+        append_str(copy_menu, IDM_EDIT_COPY_ADDRESS, "住所をコピー(&A)");
+        append_popup(edit_menu, copy_menu, "コピー(&C)");
         AppendMenuW(edit_menu, MF_SEPARATOR, 0, null());
         append_str(
             edit_menu,
@@ -89,6 +105,11 @@ pub(super) fn build_menu_bar() -> HMENU {
         append_str(sort_menu, IDM_VIEW_SORT_CREATED_ASC, "登録順昇順(&5)");
         append_str(sort_menu, IDM_VIEW_SORT_CREATED_DESC, "登録順降順(&6)");
         append_popup(view_menu, sort_menu, "並び替え(&S)");
+        append_str(
+            view_menu,
+            IDM_VIEW_RESET_COLUMNS,
+            "列幅を初期状態に戻す(&W)",
+        );
         append_str(
             view_menu,
             IDM_VIEW_SHOW_QR,
@@ -179,6 +200,10 @@ fn set_menu_enabled(menu: HMENU, id: u16, enabled: bool) {
 
 pub(super) fn sync_menu_states() {
     let focused = focused_contact_clone();
+    let has_focused = focused.is_some();
+    let has_focused_email = focused.as_ref().is_some_and(|c| !c.email.trim().is_empty());
+    let has_focused_phone = focused.as_ref().is_some_and(|c| !c.phone.trim().is_empty());
+    let has_focused_address = focused.as_ref().is_some_and(|c| c.has_any_address());
     let has_focused_mail = focused
         .as_ref()
         .is_some_and(|c| build_mailto_url(c).is_some());
@@ -224,8 +249,13 @@ pub(super) fn sync_menu_states() {
     set_menu_enabled(hmenu, IDM_EDIT_UNDO, !read_only && can_undo);
     set_menu_enabled(hmenu, IDM_EDIT_REDO, !read_only && can_redo);
     set_menu_enabled(hmenu, IDM_EDIT_EDIT, !read_only && has_visible);
+    set_menu_enabled(hmenu, IDM_EDIT_DUPLICATE, !read_only && has_focused);
     set_menu_enabled(hmenu, IDM_EDIT_DELETE, !read_only && has_visible);
     set_menu_enabled(hmenu, IDM_EDIT_BULK_DELETE, !read_only && has_checked);
+    set_menu_enabled(hmenu, IDM_EDIT_COPY_SUMMARY, has_focused);
+    set_menu_enabled(hmenu, IDM_EDIT_COPY_EMAIL, has_focused_email);
+    set_menu_enabled(hmenu, IDM_EDIT_COPY_PHONE, has_focused_phone);
+    set_menu_enabled(hmenu, IDM_EDIT_COPY_ADDRESS, has_focused_address);
     set_menu_enabled(hmenu, IDM_CAT_MANAGE, !read_only);
     set_menu_enabled(hmenu, IDM_CAT_BULK_MOVE, !read_only && has_checked);
     set_menu_enabled(hmenu, IDM_VIEW_SHOW_QR, has_visible);
@@ -310,6 +340,10 @@ pub(super) fn sync_menu_states() {
 
 pub(super) fn show_context_menu(hwnd: HWND, screen_pt: POINT) {
     let focused = focused_contact_clone();
+    let has_focused = focused.is_some();
+    let has_focused_email = focused.as_ref().is_some_and(|c| !c.email.trim().is_empty());
+    let has_focused_phone = focused.as_ref().is_some_and(|c| !c.phone.trim().is_empty());
+    let has_focused_address = focused.as_ref().is_some_and(|c| c.has_any_address());
     let has_focused_mail = focused
         .as_ref()
         .is_some_and(|c| build_mailto_url(c).is_some());
@@ -329,7 +363,15 @@ pub(super) fn show_context_menu(hwnd: HWND, screen_pt: POINT) {
     unsafe {
         let menu = CreatePopupMenu();
         append_str(menu, IDM_EDIT_EDIT, "編集(&E)...");
+        append_str(menu, IDM_EDIT_DUPLICATE, "複製して新規登録(&K)...");
         append_str(menu, IDM_EDIT_DELETE, "削除(&D)");
+        AppendMenuW(menu, MF_SEPARATOR, 0, null());
+        let copy_menu = CreatePopupMenu();
+        append_str(copy_menu, IDM_EDIT_COPY_SUMMARY, "連絡先情報をコピー(&S)");
+        append_str(copy_menu, IDM_EDIT_COPY_EMAIL, "メールアドレスをコピー(&E)");
+        append_str(copy_menu, IDM_EDIT_COPY_PHONE, "電話番号をコピー(&T)");
+        append_str(copy_menu, IDM_EDIT_COPY_ADDRESS, "住所をコピー(&A)");
+        append_popup(menu, copy_menu, "コピー(&C)");
         AppendMenuW(menu, MF_SEPARATOR, 0, null());
         append_str(menu, IDM_ACTION_SEND_MAIL, "メールを作成(&M)");
         append_str(menu, IDM_ACTION_OPEN_MAP, "Google マップで住所を開く(&P)");
@@ -346,7 +388,12 @@ pub(super) fn show_context_menu(hwnd: HWND, screen_pt: POINT) {
         );
 
         set_menu_enabled(menu, IDM_EDIT_EDIT, !read_only && has_visible);
+        set_menu_enabled(menu, IDM_EDIT_DUPLICATE, !read_only && has_focused);
         set_menu_enabled(menu, IDM_EDIT_DELETE, !read_only && has_visible);
+        set_menu_enabled(menu, IDM_EDIT_COPY_SUMMARY, has_focused);
+        set_menu_enabled(menu, IDM_EDIT_COPY_EMAIL, has_focused_email);
+        set_menu_enabled(menu, IDM_EDIT_COPY_PHONE, has_focused_phone);
+        set_menu_enabled(menu, IDM_EDIT_COPY_ADDRESS, has_focused_address);
         set_menu_enabled(menu, IDM_ACTION_SEND_MAIL, has_focused_mail);
         set_menu_enabled(menu, IDM_ACTION_OPEN_MAP, has_focused_map);
         set_menu_enabled(menu, IDM_VIEW_SHOW_QR, has_visible);
@@ -385,8 +432,13 @@ pub(super) fn dispatch_command(hwnd: HWND, id: u16) {
         IDM_EDIT_UNDO => action_undo(hwnd),
         IDM_EDIT_REDO => action_redo(hwnd),
         IDM_EDIT_EDIT => action_edit_contact(hwnd),
+        IDM_EDIT_DUPLICATE => action_duplicate_contact(hwnd),
         IDM_EDIT_DELETE => action_delete_contact(hwnd),
         IDM_EDIT_BULK_DELETE => action_bulk_delete(hwnd),
+        IDM_EDIT_COPY_SUMMARY => action_copy_contact_summary(hwnd),
+        IDM_EDIT_COPY_EMAIL => action_copy_email(hwnd),
+        IDM_EDIT_COPY_PHONE => action_copy_phone(hwnd),
+        IDM_EDIT_COPY_ADDRESS => action_copy_address(hwnd),
         IDM_EDIT_CHECK_ALL_VISIBLE => action_check_all_visible(),
         IDM_EDIT_UNCHECK_ALL => action_uncheck_all(),
         IDM_EDIT_FOCUS_SEARCH => {
@@ -404,6 +456,7 @@ pub(super) fn dispatch_command(hwnd: HWND, id: u16) {
         IDM_VIEW_SORT_CREATED_ASC => action_set_sort(SortKey::CreatedAt, SortOrder::Asc),
         IDM_VIEW_SORT_CREATED_DESC => action_set_sort(SortKey::CreatedAt, SortOrder::Desc),
         IDM_VIEW_SHOW_QR => action_show_qr(hwnd),
+        IDM_VIEW_RESET_COLUMNS => action_reset_column_widths(hwnd),
         IDM_ACTION_SEND_MAIL => action_send_mail(hwnd),
         IDM_ACTION_OPEN_MAP => action_open_map(hwnd),
         IDM_CAT_MANAGE => action_manage_categories(hwnd),

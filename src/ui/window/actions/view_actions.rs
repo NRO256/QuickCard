@@ -2,17 +2,21 @@
 
 use std::ptr::null;
 
-use windows_sys::Win32::Foundation::HWND;
+use windows_sys::Win32::Foundation::{HWND, LPARAM};
 use windows_sys::Win32::UI::Shell::ShellExecuteW;
+use windows_sys::Win32::UI::WindowsAndMessaging::SendMessageW;
 
+use quickcard::config::{COLUMN_COUNT, DEFAULT_COLUMN_WIDTHS_DIP};
 use quickcard::direct_action::{build_google_maps_url, build_mailto_url};
-use quickcard::model::{MissingFieldFilter, QrEccLevel, SortKey, SortOrder};
+use quickcard::model::{Contact, MissingFieldFilter, QrEccLevel, SortKey, SortOrder};
 
 use super::persist_config_if_writable;
 use crate::ui::dialogs::about::show_about_dialog;
 use crate::ui::dialogs::qr_dialog::show_qr_dialog;
 use crate::ui::ffi_ext::*;
-use crate::ui::helpers::{show_error, with_wide};
+use crate::ui::helpers::{
+    copy_text_to_clipboard, get_window_dpi, scale_dpi, show_error, with_wide,
+};
 use crate::ui::state::*;
 use crate::ui::uia;
 use crate::ui::window::view::{
@@ -143,6 +147,153 @@ pub(in crate::ui::window) fn action_open_url(hwnd: HWND, url: &str) -> bool {
     (ret as isize) > 32
 }
 
+pub(in crate::ui::window) fn format_contact_summary(contact: &Contact) -> String {
+    let mut lines = Vec::new();
+    let name = contact.display_name();
+    let kana = contact.display_kana();
+    if !kana.is_empty() {
+        lines.push(format!("{name}（{kana}）"));
+    } else if !name.is_empty() {
+        lines.push(name);
+    }
+    if !contact.email.trim().is_empty() {
+        lines.push(format!("メール: {}", contact.email.trim()));
+    }
+    if !contact.phone.trim().is_empty() {
+        lines.push(format!("電話: {}", contact.phone.trim()));
+    }
+    let addr = contact.display_address();
+    let postal = contact.postal_code.trim();
+    match (!postal.is_empty(), !addr.is_empty()) {
+        (true, true) => lines.push(format!("住所: 〒{postal} {addr}")),
+        (true, false) => lines.push(format!("郵便番号: 〒{postal}")),
+        (false, true) => lines.push(format!("住所: {addr}")),
+        (false, false) => {}
+    }
+    lines.join("\r\n")
+}
+
+fn format_copy_address(contact: &Contact) -> String {
+    let addr = contact.display_address();
+    let postal = contact.postal_code.trim();
+    match (!postal.is_empty(), !addr.is_empty()) {
+        (true, true) => format!("〒{postal} {addr}"),
+        (true, false) => format!("〒{postal}"),
+        (false, true) => addr,
+        (false, false) => String::new(),
+    }
+}
+
+pub(in crate::ui::window) fn action_copy_contact_summary(hwnd: HWND) {
+    let Some(contact) = focused_contact_clone() else {
+        refresh_status_only(Some("コピーする連絡先を選択してください。"), true);
+        return;
+    };
+    let text = format_contact_summary(&contact);
+    match copy_text_to_clipboard(hwnd, &text) {
+        Ok(()) => {
+            let msg = format!(
+                "「{}」の連絡先情報をクリップボードにコピーしました。",
+                contact.display_name()
+            );
+            refresh_status_only(Some(&msg), true);
+        }
+        Err(e) => {
+            show_error(hwnd, "コピーエラー", &e);
+        }
+    }
+}
+
+pub(in crate::ui::window) fn action_copy_email(hwnd: HWND) {
+    let Some(contact) = focused_contact_clone() else {
+        refresh_status_only(Some("コピーする連絡先を選択してください。"), true);
+        return;
+    };
+    let email = contact.email.trim();
+    if email.is_empty() {
+        refresh_status_only(
+            Some("選択中の連絡先にメールアドレスが登録されていません。"),
+            true,
+        );
+        return;
+    }
+    match copy_text_to_clipboard(hwnd, email) {
+        Ok(()) => {
+            let msg = format!(
+                "「{}」のメールアドレスをクリップボードにコピーしました。",
+                contact.display_name()
+            );
+            refresh_status_only(Some(&msg), true);
+        }
+        Err(e) => show_error(hwnd, "コピーエラー", &e),
+    }
+}
+
+pub(in crate::ui::window) fn action_copy_phone(hwnd: HWND) {
+    let Some(contact) = focused_contact_clone() else {
+        refresh_status_only(Some("コピーする連絡先を選択してください。"), true);
+        return;
+    };
+    let phone = contact.phone.trim();
+    if phone.is_empty() {
+        refresh_status_only(Some("選択中の連絡先に電話番号が登録されていません。"), true);
+        return;
+    }
+    match copy_text_to_clipboard(hwnd, phone) {
+        Ok(()) => {
+            let msg = format!(
+                "「{}」の電話番号をクリップボードにコピーしました。",
+                contact.display_name()
+            );
+            refresh_status_only(Some(&msg), true);
+        }
+        Err(e) => show_error(hwnd, "コピーエラー", &e),
+    }
+}
+
+pub(in crate::ui::window) fn action_copy_address(hwnd: HWND) {
+    let Some(contact) = focused_contact_clone() else {
+        refresh_status_only(Some("コピーする連絡先を選択してください。"), true);
+        return;
+    };
+    let addr = format_copy_address(&contact);
+    if addr.is_empty() {
+        refresh_status_only(Some("選択中の連絡先に住所が登録されていません。"), true);
+        return;
+    }
+    match copy_text_to_clipboard(hwnd, &addr) {
+        Ok(()) => {
+            let msg = format!(
+                "「{}」の住所をクリップボードにコピーしました。",
+                contact.display_name()
+            );
+            refresh_status_only(Some(&msg), true);
+        }
+        Err(e) => show_error(hwnd, "コピーエラー", &e),
+    }
+}
+
+pub(in crate::ui::window) fn action_reset_column_widths(hwnd: HWND) {
+    let dpi = get_window_dpi(hwnd);
+    if let Some(hwnd_list) = with_ui(|u| u.hwnd_list) {
+        for (col, &w_dip) in DEFAULT_COLUMN_WIDTHS_DIP
+            .iter()
+            .enumerate()
+            .take(COLUMN_COUNT)
+        {
+            let px = scale_dpi(w_dip, dpi);
+            unsafe {
+                SendMessageW(hwnd_list, LVM_SETCOLUMNWIDTH, col, px as LPARAM);
+            }
+        }
+    }
+    let _ = with_state_mut(|s| {
+        s.config.view.column_widths_dip = DEFAULT_COLUMN_WIDTHS_DIP.to_vec();
+    });
+    persist_config_if_writable();
+    refresh_status_only(Some("列幅を初期状態に戻しました。"), true);
+}
+
 pub(in crate::ui::window) fn action_about(hwnd: HWND) {
     let Some(_mg) = ModalGuard::try_enter() else {
         return;
@@ -184,5 +335,28 @@ mod tests {
         assert!(!is_allowed_external_url("http://example.com"));
         assert!(!is_allowed_external_url("file:///C:/Windows/win.ini"));
         assert!(!is_allowed_external_url("cmd.exe"));
+    }
+
+    #[test]
+    fn test_format_contact_summary_and_address() {
+        let c = Contact {
+            last_name: "山田".into(),
+            first_name: "太郎".into(),
+            last_name_kana: "ヤマダ".into(),
+            first_name_kana: "タロウ".into(),
+            email: "taro@example.com".into(),
+            phone: "090-1234-5678".into(),
+            postal_code: "750-0001".into(),
+            prefecture: "山口県".into(),
+            city: "下関市".into(),
+            street: "幸町1-2-3".into(),
+            ..Default::default()
+        };
+        let summary = format_contact_summary(&c);
+        assert!(summary.contains("山田 太郎（ヤマダ タロウ）"));
+        assert!(summary.contains("メール: taro@example.com"));
+        assert!(summary.contains("電話: 090-1234-5678"));
+        assert!(summary.contains("住所: 〒750-0001 山口県下関市幸町1-2-3"));
+        assert_eq!(format_copy_address(&c), "〒750-0001 山口県下関市幸町1-2-3");
     }
 }

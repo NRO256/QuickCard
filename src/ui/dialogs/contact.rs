@@ -4,15 +4,16 @@ use std::cell::Cell;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::ptr::{null, null_mut};
 
-use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows_sys::Win32::Graphics::Gdi::{BeginPaint, EndPaint, PAINTSTRUCT};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Controls::{
     LVCF_WIDTH, LVCOLUMNW, LVITEMW, LVS_REPORT, LVS_SHOWSELALWAYS, LVS_SINGLESEL, NMHDR, NMLISTVIEW,
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, GetParent, GetWindowTextLengthW, SendMessageW, WM_CLOSE, WM_COMMAND,
-    WM_CREATE, WM_NOTIFY, WS_CHILD, WS_CLIPSIBLINGS, WS_TABSTOP, WS_VISIBLE,
+    CreateWindowExW, GetClientRect, GetParent, GetWindowTextLengthW, SendMessageW, WM_CLOSE,
+    WM_COMMAND, WM_CREATE, WM_NOTIFY, WM_PAINT, WS_CHILD, WS_CLIPSIBLINGS, WS_TABSTOP, WS_VISIBLE,
 };
 
 use quickcard::history::UndoHistory;
@@ -23,9 +24,9 @@ use quickcard::validation::{
 
 use super::super::ffi_ext::*;
 use super::super::helpers::{
-    create_combobox, create_label, create_push_button, create_single_line_edit, get_window_dpi,
-    get_window_text, scale_dpi, send_set_font, set_edit_cue_banner, set_window_text, show_error,
-    with_wide,
+    confirm_yes_no_default_no, create_combobox, create_push_button, create_right_label,
+    create_single_line_edit, draw_horizontal_divider, get_window_dpi, get_window_text, scale_dpi,
+    send_set_font, set_edit_cue_banner, set_window_text, show_error, with_wide,
 };
 use super::super::listview::apply_listview_theme;
 use super::super::theme::get_paint_theme;
@@ -72,9 +73,15 @@ struct TextFieldSpec<'a> {
     cue_banner: Option<&'a str>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ContactInitialFocus {
+    LastName,
+    FirstName,
+}
+
 impl FieldLayout {
     fn add_text_field(&self, parent: HWND, y: &mut i32, spec: TextFieldSpec<'_>) -> HWND {
-        let _ = create_label(
+        let _ = create_right_label(
             parent,
             spec.label_text,
             (self.margin, *y, self.label_w, self.ctrl_h),
@@ -97,6 +104,7 @@ impl FieldLayout {
 struct ContactDialogState {
     categories: Vec<Category>,
     initial: RawContactInput,
+    initial_focus: ContactInitialFocus,
     hwnd_cat: HWND,
     hwnd_last: HWND,
     hwnd_first: HWND,
@@ -110,7 +118,11 @@ struct ContactDialogState {
     hwnd_street: HWND,
     hwnd_building: HWND,
     hwnd_memo: HWND,
+    divider_ys: [i32; 4],
+    divider_left: i32,
+    divider_right: i32,
     history: UndoHistory<RawContactInput>,
+    initial_snapshot: RawContactInput,
     last_snapshot: RawContactInput,
     suppress_history: bool,
     suppress_cat_notify: bool,
@@ -345,23 +357,26 @@ unsafe fn init_contact_controls(hwnd: HWND, st: &mut ContactDialogState) {
     let font = get_paint_theme().font;
 
     let lay = FieldLayout {
-        margin: scale_dpi(12, dpi),
-        label_w: scale_dpi(148, dpi),
-        field_x: scale_dpi(12, dpi) + scale_dpi(148, dpi) + scale_dpi(8, dpi),
+        margin: scale_dpi(16, dpi),
+        label_w: scale_dpi(144, dpi),
+        field_x: scale_dpi(16, dpi) + scale_dpi(144, dpi) + scale_dpi(8, dpi),
         field_w: scale_dpi(314, dpi),
         ctrl_h: scale_dpi(24, dpi),
-        row_h: scale_dpi(28, dpi),
+        row_h: scale_dpi(27, dpi),
     };
+    let group_gap = scale_dpi(10, dpi);
+    st.divider_left = lay.margin;
+    st.divider_right = lay.field_x + lay.field_w;
     let mut y = lay.margin;
 
-    // 1. カテゴリー（チェックボックス付き SysListView32・複数選択対応）
-    let _ = create_label(
+    // グループ 1: 基本情報（カテゴリー・姓・名・セイ・メイ）
+    let _ = create_right_label(
         hwnd,
         "カテゴリー(&C):",
         (lay.margin, y, lay.label_w, lay.ctrl_h),
         201,
     );
-    let cat_list_h = scale_dpi(74, dpi);
+    let cat_list_h = scale_dpi(68, dpi);
     st.hwnd_cat = with_wide("SysListView32", |cls| unsafe {
         CreateWindowExW(
             WS_EX_CLIENTEDGE,
@@ -415,7 +430,15 @@ unsafe fn init_contact_controls(hwnd: HWND, st: &mut ContactDialogState) {
             SendMessageW(st.hwnd_cat, LVM_INSERTITEMW, 0, (&raw const item) as LPARAM);
         });
     }
-    unsafe { apply_cat_checks(st, &st.initial.category_ids.clone()) };
+    unsafe {
+        // アイテム挿入後に実測クライアント幅（スクロールバー考慮済み）へ列幅を合わせ、横スクロールを防止
+        let mut cat_rc: RECT = core::mem::zeroed();
+        if GetClientRect(st.hwnd_cat, &raw mut cat_rc) != 0 {
+            let inner_w = (cat_rc.right - cat_rc.left - scale_dpi(4, dpi)).max(scale_dpi(120, dpi));
+            SendMessageW(st.hwnd_cat, LVM_SETCOLUMNWIDTH, 0, inner_w as LPARAM);
+        }
+        apply_cat_checks(st, &st.initial.category_ids.clone());
+    }
     if !st.categories.is_empty() {
         unsafe {
             let mut item: LVITEMW = core::mem::zeroed();
@@ -476,6 +499,10 @@ unsafe fn init_contact_controls(hwnd: HWND, st: &mut ContactDialogState) {
             cue_banner: Some("例: タロウ"),
         },
     );
+
+    // グループ 2: 連絡先（メールアドレス・電話番号）
+    st.divider_ys[0] = y + group_gap / 2 - 1;
+    y += group_gap;
     st.hwnd_email = lay.add_text_field(
         hwnd,
         &mut y,
@@ -498,6 +525,10 @@ unsafe fn init_contact_controls(hwnd: HWND, st: &mut ContactDialogState) {
             cue_banner: Some("例: 090-1234-5678"),
         },
     );
+
+    // グループ 3: 住所（郵便番号・都道府県・市区町村・番地・建物名）
+    st.divider_ys[1] = y + group_gap / 2 - 1;
+    y += group_gap;
     st.hwnd_postal = lay.add_text_field(
         hwnd,
         &mut y,
@@ -511,7 +542,7 @@ unsafe fn init_contact_controls(hwnd: HWND, st: &mut ContactDialogState) {
     );
 
     // 9. 都道府県（CBS_DROPDOWN・47候補＋手入力可）
-    let _ = create_label(
+    let _ = create_right_label(
         hwnd,
         "都道府県(&P):",
         (lay.margin, y, lay.label_w, lay.ctrl_h),
@@ -568,6 +599,10 @@ unsafe fn init_contact_controls(hwnd: HWND, st: &mut ContactDialogState) {
             cue_banner: None,
         },
     );
+
+    // グループ 4: メモ
+    st.divider_ys[2] = y + group_gap / 2 - 1;
+    y += group_gap;
     st.hwnd_memo = lay.add_text_field(
         hwnd,
         &mut y,
@@ -579,14 +614,17 @@ unsafe fn init_contact_controls(hwnd: HWND, st: &mut ContactDialogState) {
             cue_banner: Some("例: 紹介者・勤務先・備考など（vCard/QRには含まれません）"),
         },
     );
-    y += scale_dpi(10, dpi);
+
+    // ボタン行上部区切り線
+    st.divider_ys[3] = y + scale_dpi(4, dpi);
+    y += scale_dpi(12, dpi);
 
     // ボタン
     let btn_w = scale_dpi(108, dpi);
     let btn_h = scale_dpi(30, dpi);
     let right_edge = lay.field_x + lay.field_w;
     let cancel_x = right_edge - btn_w;
-    let save_x = cancel_x - scale_dpi(10, dpi) - btn_w;
+    let save_x = cancel_x - scale_dpi(8, dpi) - btn_w;
 
     let _btn_save = create_push_button(
         hwnd,
@@ -604,10 +642,41 @@ unsafe fn init_contact_controls(hwnd: HWND, st: &mut ContactDialogState) {
     );
 
     unsafe {
-        st.last_snapshot = capture_raw_input(st);
+        let snap = capture_raw_input(st);
+        st.initial_snapshot = snap.clone();
+        st.last_snapshot = snap;
         st.suppress_history = false;
-        SetFocus(st.hwnd_last);
+        let focus_target = match st.initial_focus {
+            ContactInitialFocus::LastName => st.hwnd_last,
+            ContactInitialFocus::FirstName => st.hwnd_first,
+        };
+        SetFocus(focus_target);
     }
+}
+
+fn has_unsaved_changes(initial_snapshot: &RawContactInput, current: &RawContactInput) -> bool {
+    current != initial_snapshot
+}
+
+unsafe fn try_close_contact_dialog(hwnd: HWND, st: &mut ContactDialogState) {
+    let current = unsafe { capture_raw_input(st) };
+    if has_unsaved_changes(&st.initial_snapshot, &current) {
+        let prev_focus = unsafe { GetFocus() };
+        let discard = confirm_yes_no_default_no(
+            hwnd,
+            "変更破棄の確認",
+            "入力中の内容が破棄されます。保存せずに閉じますか？",
+        );
+        if !discard {
+            if !prev_focus.is_null() {
+                unsafe {
+                    SetFocus(prev_focus);
+                }
+            }
+            return;
+        }
+    }
+    st.done.set(true);
 }
 
 unsafe fn handle_contact_save(hwnd: HWND, st: &mut ContactDialogState) {
@@ -672,7 +741,7 @@ unsafe fn handle_contact_command(hwnd: HWND, st: &mut ContactDialogState, id: u1
     if id == ID_SAVE && code == BN_CLICKED {
         unsafe { handle_contact_save(hwnd, st) };
     } else if id == ID_CANCEL && code == BN_CLICKED {
-        st.done.set(true);
+        unsafe { try_close_contact_dialog(hwnd, st) };
     }
 }
 
@@ -751,9 +820,21 @@ unsafe extern "system" fn contact_wnd_proc(
                 }
                 0
             }
+            WM_PAINT => {
+                let mut ps: PAINTSTRUCT = core::mem::zeroed();
+                let hdc = BeginPaint(hwnd, &raw mut ps);
+                if let Some(st_ptr) = get_modal_data::<ContactDialogState>(hwnd) {
+                    let st = &*st_ptr;
+                    for &dy in &st.divider_ys {
+                        draw_horizontal_divider(hdc, st.divider_left, dy, st.divider_right);
+                    }
+                }
+                EndPaint(hwnd, &raw mut ps);
+                0
+            }
             WM_CLOSE => {
                 if let Some(st_ptr) = get_modal_data::<ContactDialogState>(hwnd) {
-                    (*st_ptr).done.set(true);
+                    try_close_contact_dialog(hwnd, &mut *st_ptr);
                 }
                 0
             }
@@ -770,7 +851,6 @@ pub(crate) fn show_contact_dialog(
     initial_category_id: &str,
     existing: Option<&Contact>,
 ) -> Option<ValidatedContactInput> {
-    register_modal_class(CLASS_NAME, contact_wnd_proc);
     let is_edit = existing.is_some();
     let initial = match existing {
         Some(c) => RawContactInput::from_contact(c),
@@ -785,10 +865,30 @@ pub(crate) fn show_contact_dialog(
             ..Default::default()
         },
     };
+    show_contact_dialog_with_draft(
+        parent,
+        categories,
+        initial,
+        is_edit,
+        ContactInitialFocus::LastName,
+    )
+}
+
+/// 初期下書き・初期フォーカスを指定して登録・編集ダイアログを表示する（複製登録対応）。
+pub(crate) fn show_contact_dialog_with_draft(
+    parent: HWND,
+    categories: &[Category],
+    initial: RawContactInput,
+    is_edit: bool,
+    initial_focus: ContactInitialFocus,
+) -> Option<ValidatedContactInput> {
+    register_modal_class(CLASS_NAME, contact_wnd_proc);
     let mut state = ContactDialogState {
         categories: categories.to_vec(),
+        initial_snapshot: initial.clone(),
         last_snapshot: initial.clone(),
         initial,
+        initial_focus,
         hwnd_cat: null_mut(),
         hwnd_last: null_mut(),
         hwnd_first: null_mut(),
@@ -802,6 +902,9 @@ pub(crate) fn show_contact_dialog(
         hwnd_street: null_mut(),
         hwnd_building: null_mut(),
         hwnd_memo: null_mut(),
+        divider_ys: [0; 4],
+        divider_left: 0,
+        divider_right: 0,
         history: UndoHistory::default(),
         suppress_history: true,
         suppress_cat_notify: false,
@@ -817,7 +920,7 @@ pub(crate) fn show_contact_dialog(
         CLASS_NAME,
         title,
         parent,
-        (498, 480),
+        (498, 504),
         false,
         (&raw mut state).cast(),
     );
@@ -897,5 +1000,18 @@ mod tests {
             resolve_category_check_toggle(&cats, &[true, false, false], 99, true),
             vec![true, false, false]
         );
+    }
+
+    #[test]
+    fn test_has_unsaved_changes_detects_diff() {
+        let base = RawContactInput {
+            category_ids: vec![UNCATEGORIZED_ID.into()],
+            last_name: "山田".into(),
+            ..Default::default()
+        };
+        assert!(!has_unsaved_changes(&base, &base));
+        let mut edited = base.clone();
+        edited.first_name = "太郎".into();
+        assert!(has_unsaved_changes(&base, &edited));
     }
 }

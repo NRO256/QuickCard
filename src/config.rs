@@ -11,7 +11,7 @@ use crate::storage::{append_ext, atomic_replace_with_retry, strip_utf8_bom, writ
 pub const CONFIG_FILE_NAME: &str = "config.json";
 pub const CONFIG_SCHEMA_VERSION: u32 = 1;
 pub const COLUMN_COUNT: usize = 7;
-pub const DEFAULT_COLUMN_WIDTHS_DIP: [i32; COLUMN_COUNT] = [160, 140, 190, 120, 90, 220, 100];
+pub const DEFAULT_COLUMN_WIDTHS_DIP: [i32; COLUMN_COUNT] = [138, 118, 180, 114, 80, 192, 90];
 pub const MIN_WINDOW_WIDTH_DIP: i32 = 640;
 pub const MIN_WINDOW_HEIGHT_DIP: i32 = 420;
 pub const MIN_COLUMN_WIDTH_DIP: i32 = 40;

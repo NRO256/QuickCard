@@ -6,10 +6,14 @@ use std::ptr::{null, null_mut};
 
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, GetFocus, SetFocus};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+    EnableWindow, GetFocus, GetKeyState, SetFocus, VK_CONTROL, VK_DELETE, VK_MENU, VK_RETURN,
+    VK_SHIFT,
+};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, LBS_NOTIFY, SendMessageW, WM_CLOSE, WM_COMMAND, WM_CREATE, WS_CHILD,
-    WS_CLIPSIBLINGS, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
+    CreateWindowExW, GetParent, LBS_NOTIFY, MSG, SendMessageW, WM_CHAR, WM_CLOSE, WM_COMMAND,
+    WM_CREATE, WM_KEYDOWN, WM_NCDESTROY, WS_CHILD, WS_CLIPSIBLINGS, WS_TABSTOP, WS_VISIBLE,
+    WS_VSCROLL,
 };
 
 use quickcard::model::{Category, Contact, UNCATEGORIZED_ID, new_uuid_v4};
@@ -29,6 +33,88 @@ use crate::ui::theme::{apply_standard_control_theme, get_paint_theme};
 use crate::ui::uia;
 
 const CAT_MGR_CLASS: &str = "QuickCardCatMgrDlg";
+const SUBCLASS_ID_CAT_NAME: usize = 0x51C0_0010;
+const SUBCLASS_ID_CAT_LIST: usize = 0x51C0_0011;
+
+thread_local! {
+    static CAT_NAME_IME_COMPOSING: Cell<bool> = const { Cell::new(false) };
+}
+
+unsafe extern "system" fn cat_name_edit_subclass_proc(
+    hwnd: HWND,
+    msg: u32,
+    w_param: WPARAM,
+    l_param: LPARAM,
+    id_subclass: usize,
+    _ref_data: usize,
+) -> isize {
+    let res = catch_unwind(AssertUnwindSafe(|| unsafe {
+        if msg == WM_NCDESTROY {
+            CAT_NAME_IME_COMPOSING.with(|c| c.set(false));
+            let _ = RemoveWindowSubclass(hwnd, Some(cat_name_edit_subclass_proc), id_subclass);
+            return DefSubclassProc(hwnd, msg, w_param, l_param);
+        }
+        if msg == WM_IME_STARTCOMPOSITION {
+            CAT_NAME_IME_COMPOSING.with(|c| c.set(true));
+        } else if msg == WM_IME_ENDCOMPOSITION {
+            CAT_NAME_IME_COMPOSING.with(|c| c.set(false));
+        }
+        if msg == WM_GETDLGCODE && l_param != 0 {
+            let m = &*(l_param as *const MSG);
+            if m.message == WM_KEYDOWN && m.wParam == VK_RETURN as usize {
+                return DefSubclassProc(hwnd, msg, w_param, l_param) | DLGC_WANTMESSAGE;
+            }
+        }
+        if msg == WM_CHAR && w_param == 0x0D {
+            return 0;
+        }
+        if msg == WM_KEYDOWN && w_param == VK_RETURN as usize {
+            let ctrl = (GetKeyState(VK_CONTROL as i32) as u16 & 0x8000) != 0;
+            let alt = (GetKeyState(VK_MENU as i32) as u16 & 0x8000) != 0;
+            let shift = (GetKeyState(VK_SHIFT as i32) as u16 & 0x8000) != 0;
+            let composing = CAT_NAME_IME_COMPOSING.with(Cell::get);
+            if !ctrl && !alt && !shift && !composing {
+                let parent = GetParent(hwnd);
+                if !parent.is_null() {
+                    SendMessageW(parent, WM_COMMAND, IDC_BTN_ADD as WPARAM, 0);
+                }
+                return 0;
+            }
+        }
+        DefSubclassProc(hwnd, msg, w_param, l_param)
+    }));
+    res.unwrap_or_else(|_| unsafe { DefSubclassProc(hwnd, msg, w_param, l_param) })
+}
+
+unsafe extern "system" fn cat_listbox_subclass_proc(
+    hwnd: HWND,
+    msg: u32,
+    w_param: WPARAM,
+    l_param: LPARAM,
+    id_subclass: usize,
+    _ref_data: usize,
+) -> isize {
+    let res = catch_unwind(AssertUnwindSafe(|| unsafe {
+        if msg == WM_NCDESTROY {
+            let _ = RemoveWindowSubclass(hwnd, Some(cat_listbox_subclass_proc), id_subclass);
+            return DefSubclassProc(hwnd, msg, w_param, l_param);
+        }
+        if msg == WM_KEYDOWN && w_param == VK_DELETE as usize {
+            let ctrl = (GetKeyState(VK_CONTROL as i32) as u16 & 0x8000) != 0;
+            let alt = (GetKeyState(VK_MENU as i32) as u16 & 0x8000) != 0;
+            let shift = (GetKeyState(VK_SHIFT as i32) as u16 & 0x8000) != 0;
+            if !ctrl && !alt && !shift {
+                let parent = GetParent(hwnd);
+                if !parent.is_null() {
+                    SendMessageW(parent, WM_COMMAND, IDC_BTN_DELETE as WPARAM, 0);
+                }
+                return 0;
+            }
+        }
+        DefSubclassProc(hwnd, msg, w_param, l_param)
+    }));
+    res.unwrap_or_else(|_| unsafe { DefSubclassProc(hwnd, msg, w_param, l_param) })
+}
 
 const IDC_LISTBOX: u16 = 401;
 const IDC_NAME_EDIT: u16 = 402;
@@ -156,6 +242,14 @@ unsafe fn init_cat_mgr_controls(hwnd: HWND, st: &mut CatMgrState) {
     });
     send_set_font(st.hwnd_list, font);
     apply_standard_control_theme(st.hwnd_list, false);
+    unsafe {
+        let _ = SetWindowSubclass(
+            st.hwnd_list,
+            Some(cat_listbox_subclass_proc),
+            SUBCLASS_ID_CAT_LIST,
+            0,
+        );
+    }
 
     let rx = m + list_w + scale_dpi(14, dpi);
     let rw = scale_dpi(148, dpi);
@@ -198,7 +292,7 @@ unsafe fn init_cat_mgr_controls(hwnd: HWND, st: &mut CatMgrState) {
     let _ = create_label(
         hwnd,
         "カテゴリー名(&N):",
-        (m, name_y, scale_dpi(110, dpi), scale_dpi(24, dpi)),
+        (m, name_y, scale_dpi(110, dpi), scale_dpi(26, dpi)),
         502,
     );
     st.hwnd_name = create_single_line_edit(
@@ -207,21 +301,29 @@ unsafe fn init_cat_mgr_controls(hwnd: HWND, st: &mut CatMgrState) {
             m + scale_dpi(116, dpi),
             name_y,
             scale_dpi(196, dpi),
-            scale_dpi(24, dpi),
+            scale_dpi(26, dpi),
         ),
         IDC_NAME_EDIT as usize,
         "",
     );
     set_edit_cue_banner(st.hwnd_name, "新しいカテゴリー名を入力");
+    unsafe {
+        let _ = SetWindowSubclass(
+            st.hwnd_name,
+            Some(cat_name_edit_subclass_proc),
+            SUBCLASS_ID_CAT_NAME,
+            0,
+        );
+    }
 
     let _btn_add = create_push_button(
         hwnd,
         "追加(&A)",
         (
             m + scale_dpi(322, dpi),
-            name_y - scale_dpi(2, dpi),
+            name_y,
             scale_dpi(100, dpi),
-            btn_h,
+            scale_dpi(26, dpi),
         ),
         IDC_BTN_ADD as usize,
         false,

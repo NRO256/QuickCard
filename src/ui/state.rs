@@ -50,6 +50,11 @@ pub(crate) const IDM_EDIT_UNCHECK_ALL: u16 = 1105;
 pub(crate) const IDM_EDIT_FOCUS_SEARCH: u16 = 1106;
 pub(crate) const IDM_EDIT_UNDO: u16 = 1107;
 pub(crate) const IDM_EDIT_REDO: u16 = 1108;
+pub(crate) const IDM_EDIT_COPY_SUMMARY: u16 = 1109;
+pub(crate) const IDM_EDIT_COPY_EMAIL: u16 = 1110;
+pub(crate) const IDM_EDIT_COPY_PHONE: u16 = 1111;
+pub(crate) const IDM_EDIT_COPY_ADDRESS: u16 = 1112;
+pub(crate) const IDM_EDIT_DUPLICATE: u16 = 1113;
 
 pub(crate) const IDM_VIEW_SORT_KANA_ASC: u16 = 1201;
 pub(crate) const IDM_VIEW_SORT_KANA_DESC: u16 = 1202;
@@ -58,6 +63,7 @@ pub(crate) const IDM_VIEW_SORT_NAME_DESC: u16 = 1204;
 pub(crate) const IDM_VIEW_SORT_CREATED_ASC: u16 = 1205;
 pub(crate) const IDM_VIEW_SORT_CREATED_DESC: u16 = 1206;
 pub(crate) const IDM_VIEW_SHOW_QR: u16 = 1210;
+pub(crate) const IDM_VIEW_RESET_COLUMNS: u16 = 1211;
 pub(crate) const IDM_ACTION_SEND_MAIL: u16 = 1220;
 pub(crate) const IDM_ACTION_OPEN_MAP: u16 = 1221;
 

@@ -24,13 +24,15 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 use quickcard::model::{Contact, QrEccLevel};
 use quickcard::qr::{
-    QrError, QrMatrix, encode_contact_qr, format_qr_info_text, qr_overflow_guidance,
+    QrError, QrMatrix, build_qr_vcard_payload, encode_contact_qr, format_qr_info_text,
+    qr_overflow_guidance,
 };
 
 use super::super::ffi_ext::*;
 use super::super::helpers::{
-    create_checkbox, create_combobox, create_label, create_push_button, get_window_dpi, scale_dpi,
-    send_set_font, set_edit_limit_max, set_window_text, with_wide,
+    copy_text_to_clipboard, create_checkbox, create_combobox, create_label, create_push_button,
+    get_window_dpi, scale_dpi, send_set_font, set_edit_limit_max, set_window_text, show_error,
+    with_wide,
 };
 use super::super::theme::{apply_standard_control_theme, get_paint_theme};
 use super::super::uia;
@@ -45,6 +47,7 @@ const IDC_ECC_LABEL: u16 = 902;
 const IDC_ECC_COMBO: u16 = 903;
 const IDC_INFO_LABEL: u16 = 904;
 const IDC_INFO_EDIT: u16 = 905;
+const ID_COPY_VCARD: u16 = 10;
 const ID_CLOSE: u16 = 2;
 
 const MIN_QR_W_DIP: i32 = 420;
@@ -67,6 +70,7 @@ struct QrDialogState<'a> {
     hwnd_ecc_combo: HWND,
     hwnd_info_label: HWND,
     hwnd_info_edit: HWND,
+    hwnd_copy_vcard: HWND,
     hwnd_close: HWND,
     done: Cell<bool>,
 }
@@ -149,14 +153,11 @@ fn layout_qr_dialog(hwnd: HWND, st: &mut QrDialogState<'_>) {
             1,
         );
         MoveWindow(st.hwnd_info_edit, m, info_y, full_w, info_h, 1);
-        MoveWindow(
-            st.hwnd_close,
-            (cw - m - close_w).max(m),
-            close_y,
-            close_w,
-            close_h,
-            1,
-        );
+        let copy_w = scale_dpi(148, dpi);
+        let close_x = (cw - m - close_w).max(m);
+        let copy_x = (close_x - scale_dpi(8, dpi) - copy_w).max(m);
+        MoveWindow(st.hwnd_copy_vcard, copy_x, close_y, copy_w, close_h, 1);
+        MoveWindow(st.hwnd_close, close_x, close_y, close_w, close_h, 1);
         InvalidateRect(hwnd, null(), 1);
     }
 }
@@ -364,6 +365,13 @@ unsafe extern "system" fn qr_wnd_proc(
                 send_set_font(st.hwnd_info_edit, font);
                 apply_standard_control_theme(st.hwnd_info_edit, false);
 
+                st.hwnd_copy_vcard = create_push_button(
+                    hwnd,
+                    "vCard をコピー(&C)",
+                    (0, 0, 10, 10),
+                    ID_COPY_VCARD as usize,
+                    false,
+                );
                 st.hwnd_close =
                     create_push_button(hwnd, "閉じる", (0, 0, 10, 10), ID_CLOSE as usize, true);
 
@@ -417,6 +425,14 @@ unsafe extern "system" fn qr_wnd_proc(
                         QrEccLevel::M
                     };
                     regenerate_qr(hwnd, st, true);
+                } else if id == ID_COPY_VCARD && code == BN_CLICKED {
+                    let payload = build_qr_vcard_payload(st.contact, st.include_address);
+                    match copy_text_to_clipboard(hwnd, &payload) {
+                        Ok(()) => {
+                            uia::announce(hwnd, "vCard テキストをクリップボードにコピーしました。");
+                        }
+                        Err(e) => show_error(hwnd, "コピーエラー", &e),
+                    }
                 } else if id == ID_CLOSE && code == BN_CLICKED {
                     st.done.set(true);
                 }
@@ -457,6 +473,7 @@ pub(crate) fn show_qr_dialog(
         hwnd_ecc_combo: null_mut(),
         hwnd_info_label: null_mut(),
         hwnd_info_edit: null_mut(),
+        hwnd_copy_vcard: null_mut(),
         hwnd_close: null_mut(),
         done: Cell::new(false),
     };
