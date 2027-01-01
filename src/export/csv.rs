@@ -1,5 +1,6 @@
 //! 全レコードのカンマ区切りテキスト（CSV / TXT）エクスポート（RFC 4180 準拠・UTF-8 BOM なし・CRLF）。
 
+use std::borrow::Cow;
 use std::path::Path;
 
 use crate::model::{AddressBook, Contact};
@@ -20,13 +21,22 @@ pub const CSV_HEADERS: [&str; 13] = [
     "メモ",
 ];
 
-/// RFC 4180 準拠で 1 フィールドをカンマ区切り用にエスケープする。
+/// RFC 4180 準拠 + OWASP 数式インジェクション対策で 1 フィールドをエスケープする。
+/// 先頭文字が `=`, `+`, `-`, `@`, `\t`, `\r` の場合は先頭にシングルクォート `'` を付与して無害化し、
 /// カンマ、二重引用符、改行（CR / LF）を含む場合は全体を `"` で囲み、内部の `"` を `""` に置換する。
 pub fn escape_csv_field(value: &str) -> String {
-    if value.contains(',') || value.contains('"') || value.contains('\r') || value.contains('\n') {
-        format!("\"{}\"", value.replace('"', "\"\""))
+    let neutralized: Cow<'_, str> = match value.chars().next() {
+        Some('=' | '+' | '-' | '@' | '\t' | '\r') => Cow::Owned(format!("'{value}")),
+        _ => Cow::Borrowed(value),
+    };
+    if neutralized.contains(',')
+        || neutralized.contains('"')
+        || neutralized.contains('\r')
+        || neutralized.contains('\n')
+    {
+        format!("\"{}\"", neutralized.replace('"', "\"\""))
     } else {
-        value.to_string()
+        neutralized.into_owned()
     }
 }
 
@@ -86,6 +96,18 @@ mod tests {
         assert_eq!(escape_csv_field("ABC, Inc."), "\"ABC, Inc.\"");
         assert_eq!(escape_csv_field("担当 \"A\""), "\"担当 \"\"A\"\"\"");
         assert_eq!(escape_csv_field("1行目\n2行目"), "\"1行目\n2行目\"");
+
+        // OWASP 数式インジェクション対策（先頭 =, +, -, @, \t, \r の無害化）
+        assert_eq!(escape_csv_field("=SUM(A1)"), "'=SUM(A1)");
+        assert_eq!(
+            escape_csv_field("=HYPERLINK(\"http://evil\",\"click\")"),
+            "\"'=HYPERLINK(\"\"http://evil\"\",\"\"click\"\")\""
+        );
+        assert_eq!(escape_csv_field("+81-90-1234-5678"), "'+81-90-1234-5678");
+        assert_eq!(escape_csv_field("-100"), "'-100");
+        assert_eq!(escape_csv_field("@cmd"), "'@cmd");
+        assert_eq!(escape_csv_field("\t=1+1"), "'\t=1+1");
+        assert_eq!(escape_csv_field("\r=1+1"), "\"'\r=1+1\"");
     }
 
     #[test]

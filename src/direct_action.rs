@@ -89,16 +89,22 @@ mod tests {
             Some("mailto:user.name+tag@example.co.jp")
         );
 
-        // クエリインジェクション文字を含むローカル部はパーセントエンコードされる
+        // クエリインジェクション文字を含むメールはホワイトリスト検証で拒否される
         let c_inj = Contact {
             email: "a?subject=evil&b@example.com".into(),
             ..Default::default()
         };
-        let url = build_mailto_url(&c_inj).expect("valid ascii email");
-        assert!(!url.contains('?'));
-        assert!(!url.contains('&'));
-        assert!(url.contains("%3F"));
-        assert!(url.contains("%26"));
+        assert_eq!(build_mailto_url(&c_inj), None);
+    }
+
+    #[test]
+    fn test_encode_mailto_addr_escapes_query_chars() {
+        // 内部エンコーダ単体でも ? や & をパーセントエンコードする多層防御を確認
+        let encoded = encode_mailto_addr("a?subject=evil&b@example.com");
+        assert!(!encoded.contains('?'));
+        assert!(!encoded.contains('&'));
+        assert!(encoded.contains("%3F"));
+        assert!(encoded.contains("%26"));
     }
 
     #[test]

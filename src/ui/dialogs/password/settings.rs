@@ -7,7 +7,7 @@ use std::ptr::null_mut;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, GetFocus, SetFocus};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    SendMessageW, WM_CLOSE, WM_COMMAND, WM_CREATE, WS_GROUP,
+    GetDlgItem, SendMessageW, WM_CLOSE, WM_COMMAND, WM_CREATE, WM_DESTROY, WS_GROUP,
 };
 
 use quickcard::crypto::EncryptionPassword;
@@ -100,15 +100,11 @@ unsafe fn init_settings_controls(hwnd: HWND, st: &mut SettingsState<'_>) {
     y += scale_dpi(26, dpi);
 
     let warn_text = if is_encrypted {
-        "※パスワードを忘れるとデータを二度と開けません。忘れないよう大切に管理してください。"
+        "※パスワードを忘れるとデータを二度と開けません。忘れないよう大切に管理してください。\r\n※パスワードを変更すると、旧パスワードのバックアップファイル（contacts.json.bak）は削除されます。"
     } else {
         "※パスワードは保存されません。忘れるとデータを二度と復旧できなくなります。\r\n※暗号化を有効にすると、平文のバックアップファイル（contacts.json.bak）は削除されます。"
     };
-    let warn_h = if is_encrypted {
-        scale_dpi(36, dpi)
-    } else {
-        scale_dpi(44, dpi)
-    };
+    let warn_h = scale_dpi(58, dpi);
     let _ = create_static(hwnd, warn_text, (margin, y, content_w, warn_h), 202);
     y += warn_h + scale_dpi(8, dpi);
 
@@ -330,6 +326,13 @@ unsafe extern "system" fn settings_wnd_proc(
                 }
                 0
             }
+            WM_DESTROY => {
+                // run_modal_loop が DestroyWindow 前に GWLP_USERDATA を 0 クリアするため GetDlgItem で直接取得する
+                clear_edit_text(GetDlgItem(hwnd, IDC_CUR_PWD as i32));
+                clear_edit_text(GetDlgItem(hwnd, IDC_NEW_PWD as i32));
+                clear_edit_text(GetDlgItem(hwnd, IDC_CONFIRM_PWD as i32));
+                0
+            }
             _ => default_modal_def_proc(hwnd, msg, w_param, l_param),
         }
     }));
@@ -353,7 +356,7 @@ pub(crate) fn show_encryption_settings_dialog(
         result: None,
         done: Cell::new(false),
     };
-    let height_dip = if current_password.is_some() { 340 } else { 256 };
+    let height_dip = if current_password.is_some() { 362 } else { 270 };
     let dlg = create_modal_window(
         SETTINGS_CLASS_NAME,
         "パスワード暗号化の設定",

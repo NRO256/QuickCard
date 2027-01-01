@@ -3,6 +3,7 @@
 use std::path::Path;
 
 use crate::model::{Contact, MailingListFormat};
+use crate::validation::{is_valid_email_or_empty, trim_and_sanitize};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MailingListOutput {
@@ -40,16 +41,17 @@ pub fn format_mailing_list_name(name: &str, format: MailingListFormat) -> String
     }
 }
 
-/// チェック済み連絡先配列からメーリングリスト文字列（CRLF 終端）と空メール一覧を構築する。
+/// チェック済み連絡先配列からメーリングリスト文字列（CRLF 終端）とスキップ一覧を構築する。
+/// メールアドレスが空欄またはホワイトリスト形式不正の連絡先は安全のため出力から除外する。
 pub fn build_mailing_list(contacts: &[&Contact], format: MailingListFormat) -> MailingListOutput {
     let mut text = String::new();
     let mut included_count = 0usize;
     let mut skipped_names = Vec::new();
 
     for c in contacts {
-        let name = sanitize_inline(&c.display_name());
-        let email = sanitize_inline(&c.email);
-        if email.is_empty() {
+        let name = trim_and_sanitize(&c.display_name());
+        let email = trim_and_sanitize(&c.email);
+        if email.is_empty() || !is_valid_email_or_empty(&email) {
             skipped_names.push(name);
             continue;
         }
@@ -70,10 +72,6 @@ pub fn build_mailing_list(contacts: &[&Contact], format: MailingListFormat) -> M
         included_count,
         skipped_names,
     }
-}
-
-fn sanitize_inline(s: &str) -> String {
-    s.trim().chars().filter(|c| !c.is_control()).collect()
 }
 
 pub fn write_utf8_text(path: &Path, text: &str, with_bom: bool) -> Result<(), std::io::Error> {
@@ -143,15 +141,28 @@ mod tests {
     }
 
     #[test]
-    fn test_mailing_list_strips_control_chars_from_name_and_email() {
-        let c = Contact {
+    fn test_mailing_list_strips_control_chars_and_skips_invalid_emails() {
+        let c_ctrl = Contact {
             last_name: "山田\r\n改行".into(),
+            email: "yamada@example.com\r\n".into(),
+            ..Default::default()
+        };
+        let c_inj = Contact {
+            last_name: "攻撃者".into(),
+            email: "a@example.com, evil@example.com".into(),
+            ..Default::default()
+        };
+        let c_header = Contact {
+            last_name: "ヘッダ注入".into(),
             email: "yamada@example.com\r\nbcc:evil@example.com".into(),
             ..Default::default()
         };
-        let out = build_mailing_list(&[&c], MailingListFormat::NameCommaEmail);
+        let out = build_mailing_list(
+            &[&c_ctrl, &c_inj, &c_header],
+            MailingListFormat::NameCommaEmail,
+        );
         assert_eq!(out.included_count, 1);
-        assert_eq!(out.text.matches("\r\n").count(), 1);
-        assert!(!out.text.contains("山田\r\n"));
+        assert_eq!(out.skipped_names, vec!["攻撃者", "ヘッダ注入"]);
+        assert_eq!(out.text, "山田改行, yamada@example.com,\r\n");
     }
 }

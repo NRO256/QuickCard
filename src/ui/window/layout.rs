@@ -312,23 +312,38 @@ pub(super) unsafe fn handle_wm_dpi_changed(
         let new_font = create_ui_font(new_dpi);
         let (new_large, new_small) = extract_app_icons(new_dpi);
         let old = with_ui_mut(|u| {
-            let old_f = u.font;
-            let old_l = u.icon_large;
-            let old_s = u.icon_small;
-            u.font = new_font;
-            u.icon_large = new_large;
-            u.icon_small = new_small;
-            for h in [
-                u.hwnd_search_label,
-                u.hwnd_search_edit,
-                u.hwnd_cat_label,
-                u.hwnd_cat_combo,
-                u.hwnd_select_all,
-                u.hwnd_list,
-                u.hwnd_status,
-            ] {
-                send_set_font(h, new_font);
-            }
+            let old_f = if !new_font.is_null() {
+                let prev = u.font;
+                u.font = new_font;
+                for h in [
+                    u.hwnd_search_label,
+                    u.hwnd_search_edit,
+                    u.hwnd_cat_label,
+                    u.hwnd_cat_combo,
+                    u.hwnd_select_all,
+                    u.hwnd_list,
+                    u.hwnd_status,
+                ] {
+                    send_set_font(h, new_font);
+                }
+                prev
+            } else {
+                null_mut()
+            };
+            let old_l = if !new_large.is_null() {
+                let prev = u.icon_large;
+                u.icon_large = new_large;
+                prev
+            } else {
+                null_mut()
+            };
+            let old_s = if !new_small.is_null() {
+                let prev = u.icon_small;
+                u.icon_small = new_small;
+                prev
+            } else {
+                null_mut()
+            };
             (old_f, old_l, old_s, u.hwnd_list)
         });
         if !new_large.is_null() {

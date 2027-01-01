@@ -473,6 +473,9 @@ pub(super) fn dispatch_command(hwnd: HWND, id: u16) {
         IDM_MISSING_KANA => action_set_missing_filter(MissingFieldFilter::Kana),
         IDM_MISSING_FIRST_NAME => action_set_missing_filter(MissingFieldFilter::FirstName),
         IDM_HELP_PORTAL => {
+            let Some(_mg) = ModalGuard::try_enter() else {
+                return;
+            };
             if !action_open_url(hwnd, PORTAL_URL) {
                 crate::ui::helpers::show_error(
                     hwnd,
@@ -482,6 +485,9 @@ pub(super) fn dispatch_command(hwnd: HWND, id: u16) {
             }
         }
         IDM_HELP_RELEASES => {
+            let Some(_mg) = ModalGuard::try_enter() else {
+                return;
+            };
             if !action_open_url(hwnd, RELEASES_URL) {
                 crate::ui::helpers::show_error(
                     hwnd,

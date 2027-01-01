@@ -8,14 +8,14 @@ use windows_sys::Win32::Foundation::HWND;
 
 use quickcard::config::save_config;
 use quickcard::filter::ALL_CATEGORIES_ID;
-use quickcard::storage::save_contacts_with_password;
+use quickcard::storage::{CONTACTS_BAK_NAME, StorageError, save_contacts_with_password};
 
 use super::view::{
     refresh_category_combo, refresh_list_and_status, refresh_status_only, restore_list_focus,
     update_main_title,
 };
 use crate::ui::dialogs::password::{EncryptionAction, show_encryption_settings_dialog};
-use crate::ui::helpers::show_error;
+use crate::ui::helpers::{show_error, show_warning};
 use crate::ui::state::*;
 use crate::ui::uia;
 
@@ -226,7 +226,7 @@ pub(in crate::ui::window) fn action_configure_encryption(hwnd: HWND) {
             "パスワードによるデータの暗号化を有効にしました。",
         ),
         EncryptionAction::Change(pw) => (
-            save_contacts_with_password(&path, &book, Some(&pw), false),
+            save_contacts_with_password(&path, &book, Some(&pw), true),
             Some(pw),
             "暗号化パスワードを変更しました。",
         ),
@@ -245,6 +245,22 @@ pub(in crate::ui::window) fn action_configure_encryption(hwnd: HWND) {
             });
             update_main_title();
             refresh_status_only(Some(done_msg), true);
+        }
+        Err(StorageError::BackupPurgeFailed(err_detail)) => {
+            // ディスク上の contacts.json は新パスワードで更新済みのため、メモリ状態も必ず同期する
+            let _ = with_state_mut(|s| {
+                s.encryption_password = new_pw;
+                s.status_message = done_msg.to_string();
+            });
+            update_main_title();
+            refresh_status_only(Some(done_msg), true);
+            show_warning(
+                hwnd,
+                "バックアップ削除の警告",
+                &format!(
+                    "{done_msg}\r\n\r\nただし、旧バックアップファイル（{CONTACTS_BAK_NAME}）の自動削除に失敗しました。\r\nセキュリティ保護のため、エクスプローラー等から手動で削除してください。\r\n詳細: {err_detail}"
+                ),
+            );
         }
         Err(e) => {
             show_error(

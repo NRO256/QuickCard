@@ -19,20 +19,27 @@ jobs:
         with:
           components: rustfmt, clippy
 
-      - name: Verify quality gates
-        run: |
-          cargo fmt --check
-          cargo clippy --all-targets -- -D warnings
-          cargo doc --no-deps
-          cargo test
+      - name: Check formatting
+        run: cargo fmt --check
+
+      - name: Run Clippy
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: Check documentation
+        run: cargo doc --no-deps
+
+      - name: Run tests
+        run: cargo test
 
       - name: Build release binary
         run: cargo build --release
 
       - name: Package release ZIP and SHA256SUMS
         shell: pwsh
+        env:
+          TAG: ${{ github.ref_name }}
         run: |
-          $tag = "${{ github.ref_name }}"
+          $tag = $env:TAG
           $stage = "dist_stage/QuickCard"
           New-Item -ItemType Directory -Force -Path $stage | Out-Null
           Copy-Item "target/release/QuickCard.exe" "$stage/QuickCard.exe"

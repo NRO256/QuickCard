@@ -24,6 +24,9 @@ use crate::ui::window::view::{
 };
 
 pub(in crate::ui::window) fn action_send_mail(hwnd: HWND) {
+    let Some(_mg) = ModalGuard::try_enter() else {
+        return;
+    };
     let Some(contact) = focused_contact_clone() else {
         refresh_status_only(Some("メールを作成する連絡先を選択してください。"), true);
         return;
@@ -49,6 +52,9 @@ pub(in crate::ui::window) fn action_send_mail(hwnd: HWND) {
 }
 
 pub(in crate::ui::window) fn action_open_map(hwnd: HWND) {
+    let Some(_mg) = ModalGuard::try_enter() else {
+        return;
+    };
     let Some(contact) = focused_contact_clone() else {
         refresh_status_only(Some("住所を開く連絡先を選択してください。"), true);
         return;
@@ -132,6 +138,9 @@ pub(in crate::ui::window) fn action_set_sort(key: SortKey, order: SortOrder) {
 }
 
 pub(in crate::ui::window) fn is_allowed_external_url(url: &str) -> bool {
+    if url.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return false;
+    }
     url.starts_with("https://") || url.starts_with("mailto:")
 }
 
@@ -185,6 +194,9 @@ fn format_copy_address(contact: &Contact) -> String {
 }
 
 pub(in crate::ui::window) fn action_copy_contact_summary(hwnd: HWND) {
+    let Some(_mg) = ModalGuard::try_enter() else {
+        return;
+    };
     let Some(contact) = focused_contact_clone() else {
         refresh_status_only(Some("コピーする連絡先を選択してください。"), true);
         return;
@@ -205,6 +217,9 @@ pub(in crate::ui::window) fn action_copy_contact_summary(hwnd: HWND) {
 }
 
 pub(in crate::ui::window) fn action_copy_email(hwnd: HWND) {
+    let Some(_mg) = ModalGuard::try_enter() else {
+        return;
+    };
     let Some(contact) = focused_contact_clone() else {
         refresh_status_only(Some("コピーする連絡先を選択してください。"), true);
         return;
@@ -230,6 +245,9 @@ pub(in crate::ui::window) fn action_copy_email(hwnd: HWND) {
 }
 
 pub(in crate::ui::window) fn action_copy_phone(hwnd: HWND) {
+    let Some(_mg) = ModalGuard::try_enter() else {
+        return;
+    };
     let Some(contact) = focused_contact_clone() else {
         refresh_status_only(Some("コピーする連絡先を選択してください。"), true);
         return;
@@ -252,6 +270,9 @@ pub(in crate::ui::window) fn action_copy_phone(hwnd: HWND) {
 }
 
 pub(in crate::ui::window) fn action_copy_address(hwnd: HWND) {
+    let Some(_mg) = ModalGuard::try_enter() else {
+        return;
+    };
     let Some(contact) = focused_contact_clone() else {
         refresh_status_only(Some("コピーする連絡先を選択してください。"), true);
         return;
@@ -335,6 +356,17 @@ mod tests {
         assert!(!is_allowed_external_url("http://example.com"));
         assert!(!is_allowed_external_url("file:///C:/Windows/win.ini"));
         assert!(!is_allowed_external_url("cmd.exe"));
+        // 制御文字・空白文字を含む URL は拒否
+        assert!(!is_allowed_external_url("https://example.com/\r\nevil"));
+        assert!(!is_allowed_external_url("https://example.com/\n"));
+        assert!(!is_allowed_external_url("https://example.com/\0"));
+        assert!(!is_allowed_external_url("https://example.com/\t"));
+        assert!(!is_allowed_external_url("https://example.com/a b"));
+        assert!(!is_allowed_external_url("https://example.com/a\u{3000}b"));
+        assert!(!is_allowed_external_url(
+            "mailto:user@example.com\r\nbcc:a@b.com"
+        ));
+        assert!(!is_allowed_external_url("mailto:user @example.com"));
     }
 
     #[test]

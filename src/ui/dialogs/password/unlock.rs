@@ -7,7 +7,9 @@ use std::ptr::null_mut;
 
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::SetFocus;
-use windows_sys::Win32::UI::WindowsAndMessaging::{SendMessageW, WM_CLOSE, WM_COMMAND, WM_CREATE};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    GetDlgItem, SendMessageW, WM_CLOSE, WM_COMMAND, WM_CREATE, WM_DESTROY,
+};
 
 use quickcard::crypto::EncryptionPassword;
 use quickcard::storage::{StorageError, load_contacts_with_password};
@@ -180,6 +182,11 @@ unsafe extern "system" fn unlock_wnd_proc(
                     st.outcome = UnlockOutcome::Cancelled;
                     st.done.set(true);
                 }
+                0
+            }
+            WM_DESTROY => {
+                // run_modal_loop が DestroyWindow 前に GWLP_USERDATA を 0 クリアするため GetDlgItem で直接取得する
+                clear_edit_text(GetDlgItem(hwnd, IDC_UNLOCK_PWD as i32));
                 0
             }
             _ => default_modal_def_proc(hwnd, msg, w_param, l_param),

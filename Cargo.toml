@@ -1,6 +1,6 @@
 [package]
 name = "quickcard"
-version = "1.0.0"
+version = "1.0.1"
 authors = ["NRO / Antigravity"]
 edition = "2024"
 description = "QuickCard - Accessible Portable Address Book for Windows 11"

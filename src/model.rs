@@ -431,6 +431,21 @@ impl AddressBook {
             seen_contact_ids.insert(contact.id.clone());
             contact.category_ids =
                 normalize_category_ids_with_order(&contact.category_ids, &ordered_user_refs);
+            contact.last_name = crate::validation::trim_and_sanitize(&contact.last_name);
+            contact.first_name = crate::validation::trim_and_sanitize(&contact.first_name);
+            contact.last_name_kana = crate::validation::trim_and_sanitize(&contact.last_name_kana);
+            contact.first_name_kana =
+                crate::validation::trim_and_sanitize(&contact.first_name_kana);
+            contact.email = crate::validation::trim_and_sanitize(&contact.email);
+            contact.phone = crate::validation::trim_and_sanitize(&contact.phone);
+            contact.postal_code = crate::validation::trim_and_sanitize(&contact.postal_code);
+            contact.prefecture = crate::validation::trim_and_sanitize(&contact.prefecture);
+            contact.city = crate::validation::trim_and_sanitize(&contact.city);
+            contact.street = crate::validation::trim_and_sanitize(&contact.street);
+            contact.building = crate::validation::trim_and_sanitize(&contact.building);
+            contact.memo = crate::validation::trim_and_sanitize(&contact.memo);
+            contact.created_at = crate::validation::trim_and_sanitize(&contact.created_at);
+            contact.updated_at = crate::validation::trim_and_sanitize(&contact.updated_at);
         }
         self.schema_version = SCHEMA_VERSION;
     }
@@ -933,5 +948,27 @@ mod tests {
         assert_eq!(c.memo, "更新後");
         assert_eq!(c.created_at, "2026-12-28T10:00:00+09:00");
         assert_eq!(c.updated_at, "2026-12-28T11:00:00+09:00");
+    }
+
+    #[test]
+    fn test_normalize_integrity_sanitizes_contact_control_chars() {
+        let mut book = AddressBook::new_default();
+        book.contacts.push(Contact {
+            id: "c1".into(),
+            category_ids: vec![UNCATEGORIZED_ID.into()],
+            last_name: " 山田\0\r\n ".into(),
+            first_name: "太郎\t".into(),
+            email: " taro@example.com\0 ".into(),
+            phone: "090\x07-1234".into(),
+            memo: "メモ\0改行\n禁止".into(),
+            ..Default::default()
+        });
+        book.normalize_integrity();
+        let c = &book.contacts[0];
+        assert_eq!(c.last_name, "山田");
+        assert_eq!(c.first_name, "太郎");
+        assert_eq!(c.email, "taro@example.com");
+        assert_eq!(c.phone, "090-1234");
+        assert_eq!(c.memo, "メモ改行禁止");
     }
 }

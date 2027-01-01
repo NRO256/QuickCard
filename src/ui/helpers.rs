@@ -442,7 +442,7 @@ pub(crate) fn create_push_button(
         })
     });
     send_set_font(hwnd, get_paint_theme().font);
-    apply_combobox_theme(hwnd);
+    apply_standard_control_theme(hwnd, false);
     hwnd
 }
 
@@ -474,7 +474,7 @@ pub(crate) fn create_single_line_edit(
         set_window_text(hwnd, initial);
     }
     send_set_font(hwnd, get_paint_theme().font);
-    apply_combobox_theme(hwnd);
+    apply_standard_control_theme(hwnd, false);
     hwnd
 }
 

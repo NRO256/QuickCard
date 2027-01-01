@@ -97,15 +97,13 @@ pub fn trim_and_sanitize(input: &str) -> String {
     trimmed.chars().filter(|c| !c.is_control()).collect()
 }
 
-/// メールアドレスの厳格簡易検証（空欄は許可）。
-/// ASCII 印字可能文字（0x21..=0x7E）のみ、`@` がちょうど 1 つ、ローカル部非空、
-/// ドメイン部に `.` を含み、`.` 分割の全ラベルが非空（先頭/末尾/連続ドット禁止）。
+/// メールアドレスのホワイトリスト形式検証（空欄は許可）。
+/// - `@` がちょうど 1 つでローカル部・ドメイン部ともに非空。
+/// - ローカル部: ASCII 英数字と `. ! # $ % ' * + - / = ^ _ ` { | } ~` のみ許可し、先頭・末尾・連続ドット禁止。
+/// - ドメイン部: `.` を 1 つ以上含み、`.` 分割の各ラベルが非空で ASCII 英数字と `-` のみ（先頭・末尾 `-` 禁止）。
 pub fn is_valid_email_or_empty(email: &str) -> bool {
     if email.is_empty() {
         return true;
-    }
-    if !email.bytes().all(|b| (0x21..=0x7E).contains(&b)) {
-        return false;
     }
     let mut parts = email.split('@');
     let Some(local) = parts.next() else {
@@ -114,16 +112,48 @@ pub fn is_valid_email_or_empty(email: &str) -> bool {
     let Some(domain) = parts.next() else {
         return false;
     };
-    if parts.next().is_some() {
+    if parts.next().is_some() || local.is_empty() || domain.is_empty() {
         return false;
     }
-    if local.is_empty() || domain.is_empty() {
+    if local.starts_with('.') || local.ends_with('.') || local.contains("..") {
+        return false;
+    }
+    if !local.bytes().all(|b| {
+        b.is_ascii_alphanumeric()
+            || matches!(
+                b,
+                b'.' | b'!'
+                    | b'#'
+                    | b'$'
+                    | b'%'
+                    | b'\''
+                    | b'*'
+                    | b'+'
+                    | b'-'
+                    | b'/'
+                    | b'='
+                    | b'^'
+                    | b'_'
+                    | b'`'
+                    | b'{'
+                    | b'|'
+                    | b'}'
+                    | b'~'
+            )
+    }) {
         return false;
     }
     if !domain.contains('.') {
         return false;
     }
-    domain.split('.').all(|label| !label.is_empty())
+    domain.split('.').all(|label| {
+        !label.is_empty()
+            && !label.starts_with('-')
+            && !label.ends_with('-')
+            && label
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    })
 }
 
 /// 連絡先入力を全項目トリム・サニタイズし、姓必須・メール形式を検証する。
@@ -352,7 +382,9 @@ mod tests {
     fn test_email_validation_strict_cases() {
         assert!(is_valid_email_or_empty(""));
         assert!(is_valid_email_or_empty("user@example.com"));
-        assert!(is_valid_email_or_empty("first.last+tag@sub.example.co.jp"));
+        assert!(is_valid_email_or_empty(
+            "first.last+tag_1-2@sub-1.example.co.jp"
+        ));
 
         assert!(!is_valid_email_or_empty("plain"));
         assert!(!is_valid_email_or_empty("a@b@c.com"));
@@ -365,6 +397,33 @@ mod tests {
         assert!(!is_valid_email_or_empty("user name@example.com"));
         assert!(!is_valid_email_or_empty("山田@example.com"));
         assert!(!is_valid_email_or_empty("user@ex\u{0000}ample.com"));
+
+        // ローカル部のドット規則違反
+        assert!(!is_valid_email_or_empty(".user@example.com"));
+        assert!(!is_valid_email_or_empty("user.@example.com"));
+        assert!(!is_valid_email_or_empty("us..er@example.com"));
+
+        // ドメイン部のハイフン規則・不正文字違反
+        assert!(!is_valid_email_or_empty("user@-example.com"));
+        assert!(!is_valid_email_or_empty("user@example-.com"));
+        assert!(!is_valid_email_or_empty("user@ex_ample.com"));
+
+        // メーリングリスト構文破壊・ヘッダ注入の恐れがある特殊文字を拒否
+        for bad in [
+            "a<b@example.com",
+            "a>b@example.com",
+            "a,b@example.com",
+            "a;b@example.com",
+            "a\"b@example.com",
+            "a\\b@example.com",
+            "a(b)@example.com",
+            "a[b]@example.com",
+            "a:b@example.com",
+            "a?subject=evil&b@example.com",
+            "a&b@example.com",
+        ] {
+            assert!(!is_valid_email_or_empty(bad), "should reject: {bad}");
+        }
     }
 
     #[test]

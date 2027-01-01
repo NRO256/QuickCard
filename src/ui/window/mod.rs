@@ -16,7 +16,9 @@ use windows_sys::Win32::Graphics::Gdi::{
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Controls::LVCOLUMNW;
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{SetFocus, VK_ESCAPE, VK_RETURN};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+    IsWindowEnabled, SetFocus, VK_ESCAPE, VK_RETURN,
+};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, DrawMenuBar, GetClientRect,
     GetCursorPos, GetLastActivePopup, GetMessageW, GetWindowRect, IDC_ARROW, IsDialogMessageW,
@@ -419,7 +421,7 @@ unsafe extern "system" fn main_wnd_proc(
             }
             WM_DPICHANGED => handle_wm_dpi_changed(hwnd, w_param, l_param),
             WM_CLOSE => {
-                if with_state(|s| s.modal_open).unwrap_or(false) {
+                if with_state(|s| s.modal_open).unwrap_or(false) || IsWindowEnabled(hwnd) == 0 {
                     return 0;
                 }
                 KillTimer(hwnd, IDT_SEARCH_DEBOUNCE);

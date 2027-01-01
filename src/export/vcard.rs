@@ -19,7 +19,7 @@ impl Default for VCardOptions {
     }
 }
 
-/// vCard 3.0 値エスケープ（`\` → `\\`, `,` → `\,`, `;` → `\;`, 改行 → `\n`）。
+/// vCard 3.0 値エスケープ（`\` → `\\`, `,` → `\,`, `;` → `\;`, 改行 → `\n`、その他制御文字を除去）。
 pub fn escape_vcard_value(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut chars = s.chars().peekable();
@@ -35,6 +35,7 @@ pub fn escape_vcard_value(s: &str) -> String {
                 out.push_str("\\n");
             }
             '\n' => out.push_str("\\n"),
+            other if other.is_control() => {}
             other => out.push(other),
         }
     }
@@ -222,6 +223,11 @@ mod tests {
         assert_eq!(
             escape_vcard_value("line1\r\nline2\nline3"),
             r"line1\nline2\nline3"
+        );
+        // 改行以外の制御文字（NUL・タブ・BEL 等）は除去される
+        assert_eq!(
+            escape_vcard_value("山\0田\t太\x07郎\r\n次行"),
+            r"山田太郎\n次行"
         );
     }
 

@@ -1,6 +1,7 @@
 //! アプリ設定（`config.json`）の読み書き・既定値フォールバック・DIP/座標クランプ。
 
-use std::fs;
+use std::fs::{self, File};
+use std::io::Read;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
@@ -10,6 +11,7 @@ use crate::storage::{append_ext, atomic_replace_with_retry, strip_utf8_bom, writ
 
 pub const CONFIG_FILE_NAME: &str = "config.json";
 pub const CONFIG_SCHEMA_VERSION: u32 = 1;
+pub const MAX_CONFIG_FILE_BYTES: u64 = 1024 * 1024;
 pub const COLUMN_COUNT: usize = 7;
 pub const DEFAULT_COLUMN_WIDTHS_DIP: [i32; COLUMN_COUNT] = [138, 118, 180, 114, 80, 192, 90];
 pub const MIN_WINDOW_WIDTH_DIP: i32 = 640;
@@ -122,12 +124,30 @@ impl AppConfig {
     }
 }
 
-/// `config.json` を読み込む。不在または破損時は安全に既定値へフォールバックする。
+/// `config.json` を読み込む。不在・破損・サイズ上限超過時は安全に既定値へフォールバックする。
 pub fn load_config(path: &Path) -> AppConfig {
-    let Ok(raw) = fs::read_to_string(path) else {
+    let Ok(f) = File::open(path) else {
         return AppConfig::default();
     };
-    let content = strip_utf8_bom(&raw);
+    let Ok(meta) = f.metadata() else {
+        return AppConfig::default();
+    };
+    if meta.len() > MAX_CONFIG_FILE_BYTES {
+        return AppConfig::default();
+    }
+    let mut raw_bytes =
+        Vec::with_capacity((meta.len() as usize).min(MAX_CONFIG_FILE_BYTES as usize));
+    if f.take(MAX_CONFIG_FILE_BYTES.saturating_add(1))
+        .read_to_end(&mut raw_bytes)
+        .is_err()
+        || (raw_bytes.len() as u64) > MAX_CONFIG_FILE_BYTES
+    {
+        return AppConfig::default();
+    }
+    let Ok(raw) = std::str::from_utf8(&raw_bytes) else {
+        return AppConfig::default();
+    };
+    let content = strip_utf8_bom(raw);
     let mut cfg: AppConfig = serde_json::from_str(content).unwrap_or_default();
     cfg.sanitize();
     cfg
@@ -227,5 +247,32 @@ mod tests {
         // 極小・異常ワークエリアでもパニックせず work_left/work_top 基準に収める
         let (x3, y3, w3, h3) = clamp_rect_to_work_area((500, 500, 960, 640), (10, 20, 110, 120));
         assert_eq!((x3, y3, w3, h3), (10, 20, 320, 240));
+    }
+
+    #[test]
+    fn test_config_file_size_limit_boundary() {
+        let dir = std::env::temp_dir().join(format!("quickcard_cfg_sz_{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(CONFIG_FILE_NAME);
+
+        // ちょうど MAX_CONFIG_FILE_BYTES（1 MiB）の有効 JSON は読み込める
+        let base = r#"{"window":{"width_dip":1100,"height_dip":700}}"#;
+        let pad_len = (MAX_CONFIG_FILE_BYTES as usize) - base.len();
+        let mut exact = String::with_capacity(MAX_CONFIG_FILE_BYTES as usize);
+        exact.push_str(base);
+        exact.extend(std::iter::repeat_n(' ', pad_len));
+        assert_eq!(exact.len() as u64, MAX_CONFIG_FILE_BYTES);
+        fs::write(&path, &exact).unwrap();
+        let loaded_exact = load_config(&path);
+        assert_eq!(loaded_exact.window.width_dip, 1100);
+        assert_eq!(loaded_exact.window.height_dip, 700);
+
+        // MAX_CONFIG_FILE_BYTES + 1 バイトは既定値へフォールバックする
+        exact.push(' ');
+        assert_eq!(exact.len() as u64, MAX_CONFIG_FILE_BYTES + 1);
+        fs::write(&path, &exact).unwrap();
+        assert_eq!(load_config(&path), AppConfig::default());
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

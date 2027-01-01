@@ -14,6 +14,7 @@ use quickcard::export::mailing_list::{
     build_mailing_list, default_mailing_list_filename, write_utf8_text,
 };
 use quickcard::model::{Contact, MailingListFormat, today_yyyymmdd_local};
+use quickcard::validation::{is_valid_email_or_empty, trim_and_sanitize};
 
 use super::super::ffi_ext::*;
 use super::super::helpers::{
@@ -61,11 +62,11 @@ fn confirm_skip_empty_emails(owner: HWND, skipped: &[String]) -> bool {
         names.push_str(&format!("\r\n...ほか {} 件", skipped.len() - 10));
     }
     let body = format!(
-        "以下の {} 件はメールアドレスが空欄です:\r\n・{names}\r\n\r\n空欄の連絡先をスキップして出力しますか？",
+        "以下の {} 件はメールアドレスが空欄または形式不正です:\r\n・{names}\r\n\r\nこれらをスキップして出力しますか？",
         skipped.len()
     );
     with_wide(&body, |b| {
-        with_wide("メールアドレス空欄の確認", |t| unsafe {
+        with_wide("メールアドレス確認", |t| unsafe {
             MessageBoxW(owner, b, t, MB_YESNO | MB_ICONWARNING) == IDYES
         })
     })
@@ -89,7 +90,7 @@ fn execute_output(hwnd: HWND, st: &mut MailingListState<'_>, to_clipboard: bool)
         show_error(
             hwnd,
             "出力エラー",
-            "チェック済みの連絡先はいずれもメールアドレスが空欄のため、出力対象が 0 件です。",
+            "チェック済みの連絡先はいずれもメールアドレスが空欄または形式不正のため、出力対象が 0 件です。",
         );
         return false;
     }
@@ -168,13 +169,16 @@ unsafe fn init_ml_controls(hwnd: HWND, st: &mut MailingListState<'_>) {
     let m = scale_dpi(16, dpi);
     let w = scale_dpi(400, dpi);
 
-    let empty_cnt = st
+    let skipped_cnt = st
         .contacts
         .iter()
-        .filter(|c| c.email.trim().is_empty())
+        .filter(|c| {
+            let e = trim_and_sanitize(&c.email);
+            e.is_empty() || !is_valid_email_or_empty(&e)
+        })
         .count();
     let mut sum_lines = vec![format!(
-        "対象: チェック済み {} 件（うちメールアドレス空欄: {empty_cnt} 件）",
+        "対象: チェック済み {} 件（うち空欄・形式不正: {skipped_cnt} 件）",
         st.contacts.len()
     )];
     if st.hidden_checked > 0 {

@@ -17,6 +17,7 @@ use crate::model::{AddressBook, SCHEMA_VERSION};
 
 pub const CONTACTS_FILE_NAME: &str = "contacts.json";
 pub const CONTACTS_BAK_NAME: &str = "contacts.json.bak";
+pub const MAX_CONTACTS_FILE_BYTES: u64 = 64 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ContactsFileKind {
@@ -42,10 +43,16 @@ pub enum StorageError {
     UnsupportedEncryptionFormat,
     #[error("暗号化処理に失敗しました: {0}")]
     Crypto(String),
+    #[error("contacts.json のサイズが上限（{max_bytes} バイト）を超えているため読み込めません。")]
+    FileTooLarge { max_bytes: u64 },
     #[error("バックアップファイルの作成に失敗しました: {0}")]
     BackupFailed(String),
     #[error("ファイルの原子的置換に失敗しました: {0}")]
     ReplaceFailed(String),
+    #[error(
+        "保存は完了しましたが、旧バックアップファイル（contacts.json.bak）の削除に失敗しました: {0}"
+    )]
+    BackupPurgeFailed(String),
 }
 
 pub fn strip_utf8_bom(s: &str) -> &str {
@@ -54,11 +61,18 @@ pub fn strip_utf8_bom(s: &str) -> &str {
 
 /// `contacts.json` の存在有無および暗号化形式を軽量検査する。
 pub fn inspect_contacts_file(path: &Path) -> Result<ContactsFileKind, StorageError> {
-    if !path.exists() {
-        return Ok(ContactsFileKind::Missing);
+    let mut f = match File::open(path) {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(ContactsFileKind::Missing),
+        Err(e) => return Err(e.into()),
+    };
+    let total_len_u64 = f.metadata()?.len();
+    if total_len_u64 > MAX_CONTACTS_FILE_BYTES {
+        return Err(StorageError::FileTooLarge {
+            max_bytes: MAX_CONTACTS_FILE_BYTES,
+        });
     }
-    let mut f = File::open(path)?;
-    let total_len = f.metadata()?.len() as usize;
+    let total_len = total_len_u64 as usize;
     let mut prefix = [0u8; HEADER_LEN];
     let mut read_total = 0usize;
     while read_total < prefix.len() {
@@ -75,6 +89,25 @@ pub fn inspect_contacts_file(path: &Path) -> Result<ContactsFileKind, StorageErr
     }
 }
 
+/// サイズ上限付きでファイルを一括読み込みする（上限超過時は `FileTooLarge` を返す）。
+fn read_file_limited(path: &Path, max_bytes: u64) -> Result<Option<Vec<u8>>, StorageError> {
+    let f = match File::open(path) {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.into()),
+    };
+    let meta_len = f.metadata()?.len();
+    if meta_len > max_bytes {
+        return Err(StorageError::FileTooLarge { max_bytes });
+    }
+    let mut buf = Vec::with_capacity((meta_len as usize).min(max_bytes as usize));
+    f.take(max_bytes.saturating_add(1)).read_to_end(&mut buf)?;
+    if (buf.len() as u64) > max_bytes {
+        return Err(StorageError::FileTooLarge { max_bytes });
+    }
+    Ok(Some(buf))
+}
+
 /// 平文の連絡先データ（`contacts.json`）を読み込む（後方互換ラッパー）。
 pub fn load_contacts(path: &Path) -> Result<AddressBook, StorageError> {
     load_contacts_with_password(path, None).map(|(book, _)| book)
@@ -83,15 +116,14 @@ pub fn load_contacts(path: &Path) -> Result<AddressBook, StorageError> {
 /// 連絡先データ（平文または暗号化 `contacts.json`）を読み込む。
 /// - 戻り値の `bool` は暗号化ファイルだったかどうかを示す。
 /// - 不在時は初期 `AddressBook`（`未分類` のみ）と `false` を返す。
-/// - 構文破損・未対応バージョン・復号失敗時は既存ファイルに一切触れずエラーを返す。
+/// - 構文破損・未対応バージョン・復号失敗・サイズ上限超過時は既存ファイルに一切触れずエラーを返す。
 pub fn load_contacts_with_password(
     path: &Path,
     password: Option<&EncryptionPassword>,
 ) -> Result<(AddressBook, bool), StorageError> {
-    if !path.exists() {
+    let Some(raw_bytes) = read_file_limited(path, MAX_CONTACTS_FILE_BYTES)? else {
         return Ok((AddressBook::new_default(), false));
-    }
-    let raw_bytes = fs::read(path)?;
+    };
     match detect_file_encryption(&raw_bytes) {
         FileEncryptionKind::Plain => {
             let raw_str = std::str::from_utf8(&raw_bytes)
@@ -137,14 +169,15 @@ pub fn save_contacts(path: &Path, book: &AddressBook) -> Result<(), StorageError
 
 /// 欠落ウィンドウゼロ方式で `contacts.json`（平文または暗号化）を原子的保存する。
 /// - `password` が `Some` の場合は毎回新しいソルト・ノンスで暗号化して保存する。
-/// - `purge_plaintext_backup` が `true`（平文 → 暗号化への切替時）の場合は、
-///   平文の既存ファイルを `.bak` へ退避せず、暗号化ファイルへの原子的置換完了後に
-///   既存の `contacts.json.bak` を削除して平文残存を防ぐ。
+/// - `purge_old_backup` が `true`（平文 → 暗号化への切替時、または暗号化パスワード変更時）の場合は、
+///   既存ファイルを `.bak` へ退避せず、新ファイルへの原子的置換完了後に
+///   既存の `contacts.json.bak` を削除して平文・旧鍵バックアップの残存を防ぐ。
+///   本体の保存完了後に旧 `.bak` の削除のみ失敗した場合は `StorageError::BackupPurgeFailed` を返す。
 pub fn save_contacts_with_password(
     path: &Path,
     book: &AddressBook,
     password: Option<&EncryptionPassword>,
-    purge_plaintext_backup: bool,
+    purge_old_backup: bool,
 ) -> Result<(), StorageError> {
     let mut normalized = book.clone();
     normalized.normalize_integrity();
@@ -167,7 +200,7 @@ pub fn save_contacts_with_password(
 
     write_and_sync(&tmp_path, payload)?;
 
-    if !purge_plaintext_backup && path.exists() {
+    if !purge_old_backup && path.exists() {
         let copy_res = (|| -> Result<(), std::io::Error> {
             fs::copy(path, &bak_tmp_path)?;
             let f = OpenOptions::new().write(true).open(&bak_tmp_path)?;
@@ -191,22 +224,28 @@ pub fn save_contacts_with_password(
         return Err(StorageError::ReplaceFailed(e));
     }
 
-    if purge_plaintext_backup && bak_path.exists() {
-        remove_file_with_retry(&bak_path);
+    if purge_old_backup {
+        remove_file_with_retry(&bak_path).map_err(StorageError::BackupPurgeFailed)?;
     }
     Ok(())
 }
 
 /// 一時ロック（共有違反・アクセス拒否）に備え 20ms×3 回リトライしてファイルを削除する。
-fn remove_file_with_retry(path: &Path) {
+fn remove_file_with_retry(path: &Path) -> Result<(), String> {
+    let mut last_err = String::new();
     for attempt in 0..4 {
         match fs::remove_file(path) {
-            Ok(()) => return,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
-            Err(_) if attempt < 3 => thread::sleep(Duration::from_millis(20)),
-            Err(_) => return,
+            Ok(()) => return Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => {
+                last_err = e.to_string();
+                if attempt < 3 {
+                    thread::sleep(Duration::from_millis(20));
+                }
+            }
         }
     }
+    Err(last_err)
 }
 
 pub(crate) fn write_and_sync(path: &Path, bytes: &[u8]) -> Result<(), std::io::Error> {
@@ -527,6 +566,101 @@ mod tests {
         let loaded = load_contacts(&path).expect("v1 should load");
         assert_eq!(loaded.schema_version, SCHEMA_VERSION);
         assert_eq!(loaded.contacts[0].category_ids, vec!["work"]);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_password_change_purges_old_encrypted_backup() {
+        let dir = make_temp_dir("pw_change_purge");
+        let path = dir.join(CONTACTS_FILE_NAME);
+        let bak_path = dir.join(CONTACTS_BAK_NAME);
+
+        let mut book = AddressBook::new_default();
+        book.contacts.push(Contact {
+            id: "c1".into(),
+            category_ids: vec![UNCATEGORIZED_ID.into()],
+            last_name: "山田".into(),
+            ..Default::default()
+        });
+        let pw1 = EncryptionPassword::new("old-password".to_string()).unwrap();
+        let pw2 = EncryptionPassword::new("new-password".to_string()).unwrap();
+
+        // 旧パスワードで 2 回保存し、旧パスワード暗号化の .bak を生成させる
+        save_contacts_with_password(&path, &book, Some(&pw1), true).unwrap();
+        book.contacts[0].first_name = "太郎".into();
+        save_contacts_with_password(&path, &book, Some(&pw1), false).unwrap();
+        assert!(bak_path.exists());
+
+        // パスワード変更（purge_old_backup = true）で旧 .bak が削除される
+        save_contacts_with_password(&path, &book, Some(&pw2), true).expect("change password");
+        assert!(!bak_path.exists());
+
+        // 本体は新パスワードでのみ復号可能
+        assert!(matches!(
+            load_contacts_with_password(&path, Some(&pw1)),
+            Err(StorageError::DecryptionFailed)
+        ));
+        let (loaded, was_enc) = load_contacts_with_password(&path, Some(&pw2)).unwrap();
+        assert!(was_enc);
+        assert_eq!(loaded.contacts[0].first_name, "太郎");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_backup_purge_failure_returns_error_after_saving_main() {
+        let dir = make_temp_dir("bak_purge_fail");
+        let path = dir.join(CONTACTS_FILE_NAME);
+        let bak_path = dir.join(CONTACTS_BAK_NAME);
+
+        let book = AddressBook::new_default();
+        let pw = EncryptionPassword::new("secure-pass".to_string()).unwrap();
+
+        // .bak と同名のディレクトリを配置して remove_file を確実に失敗させる
+        fs::create_dir(&bak_path).unwrap();
+
+        let res = save_contacts_with_password(&path, &book, Some(&pw), true);
+        assert!(matches!(res, Err(StorageError::BackupPurgeFailed(_))));
+
+        // 本体ファイルは新パスワードで正常保存されていること
+        let (loaded, was_enc) = load_contacts_with_password(&path, Some(&pw)).unwrap();
+        assert!(was_enc);
+        assert_eq!(loaded.schema_version, SCHEMA_VERSION);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_contacts_file_size_limit_boundary() {
+        let dir = make_temp_dir("size_limit");
+        let path = dir.join(CONTACTS_FILE_NAME);
+
+        // read_file_limited の厳密な境界値テスト（上限ちょうどは成功、上限+1は失敗）
+        fs::write(&path, b"1234567890").unwrap();
+        assert_eq!(read_file_limited(&path, 10).unwrap().unwrap().len(), 10);
+        assert!(matches!(
+            read_file_limited(&path, 9),
+            Err(StorageError::FileTooLarge { max_bytes: 9 })
+        ));
+
+        // 64 MiB + 1 バイトの巨大ファイルは inspect / load ともに FileTooLarge で拒否
+        {
+            let f = File::create(&path).unwrap();
+            f.set_len(MAX_CONTACTS_FILE_BYTES + 1).unwrap();
+        }
+        assert!(matches!(
+            inspect_contacts_file(&path),
+            Err(StorageError::FileTooLarge {
+                max_bytes: MAX_CONTACTS_FILE_BYTES
+            })
+        ));
+        assert!(matches!(
+            load_contacts_with_password(&path, None),
+            Err(StorageError::FileTooLarge {
+                max_bytes: MAX_CONTACTS_FILE_BYTES
+            })
+        ));
+
         let _ = fs::remove_dir_all(&dir);
     }
 }
